@@ -1,0 +1,16 @@
+*pycache*
+log*/
+
+.vscode/
+unimals_100
+test*
+eval/*
+.venv
+videos/*
+wandb/*
+artifacts/
+MUJOCO_*
+script_.sh
+
+output/*
+*.egg-info
