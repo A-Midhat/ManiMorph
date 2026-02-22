@@ -84,6 +84,17 @@ _C.ROBOSUITE.ENV_ARGS.reward_scale = 1.0
 _C.ROBOSUITE.EXTERO_KEYS = ["object-state"] 
 
 
+# PickPlaceCan reward shaping for the release/placement phase
+# Fills the gap between hover (0.7) and success (1.0) with dense signals
+_C.ROBOSUITE.PICKPLACE_REWARD_SHAPING = True
+_C.ROBOSUITE.PICKPLACE_DESCENT_BONUS = 0.1    # Bonus for lowering can toward bin
+_C.ROBOSUITE.PICKPLACE_PROXIMITY_BONUS = 0.1  # Bonus for 3D proximity to target placement
+_C.ROBOSUITE.PICKPLACE_RELEASE_BONUS = 0.15   # Bonus for releasing object near target
+
+# PickPlaceCan observation augmentation
+# Adds target bin position and can-to-target distance to object-state
+_C.ROBOSUITE.PICKPLACE_OBS_TARGET = True
+
 _C.ROBOSUITE.OBJECTS = CN()
 _C.ROBOSUITE.OBJECTS.CUBE_SCALE = 1.0 # FOR CUSTOM ENV
 _C.ROBOSUITE.OBJECTS.CUBE_FRICTION = None # (Sliding, Torsional, Rolling) (0.5 to 1.2, 0.005, 0.0001)

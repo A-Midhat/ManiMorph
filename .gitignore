@@ -6,11 +6,18 @@ unimals_100
 test*
 eval/*
 .venv
+venv
+cl*
+.pytest_cache
 videos/*
 wandb/*
 artifacts/
 MUJOCO_*
 script_.sh
+beesy*
+ICRA*
+Inves* 
+*.md
 
 output/*
 *.egg-info

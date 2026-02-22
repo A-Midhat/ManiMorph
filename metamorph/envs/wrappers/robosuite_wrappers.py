@@ -641,7 +641,7 @@ class RobosuiteEnvWrapper(gym.Env):
 
         self.observation_space = Dict(gym_obs_spaces)
 
-        # Metadata per robot 
+        # Metadata per robot
         self.metadata_per_robot = self._extract_robot_metadata()    
         self.action_dim_per_robot = [md["action_dim"] for md in self.metadata_per_robot]
         self.total_action_dim = sum(self.action_dim_per_robot) # this what the env expects
@@ -713,51 +713,166 @@ class RobosuiteEnvWrapper(gym.Env):
         for key, space in self.observation_space.spaces.items():
             if key in obs_dict:
                 value = obs_dict[key]
-                if isinstance(value, np.ndarray): 
+                if isinstance(value, np.ndarray):
                     dtype_ = np.float32 if value.dtype == np.float64 else value.dtype
                     curr_shape = tuple(value.shape)
-                    target_shape = space.shape 
+                    target_shape = space.shape
                     if not curr_shape and target_shape == (1,):
-                        value = value.reshape(1) 
-                        curr_shape = value.shape 
-                    
+                        value = value.reshape(1)
+                        curr_shape = value.shape
+
                     if curr_shape == target_shape:
                         processed_obs[key] = value.astype(dtype_)
-                    else: 
+                    else:
                         print(f"[RobosuiteEnvWrapper] Observation shape mismatch for key {key}, got {curr_shape} but expected {target_shape}")
-                
-                else: 
+
+                else:
                     try:
-                        processed_obs[key] = space.dtype.type(value) 
-                    except: 
+                        processed_obs[key] = space.dtype.type(value)
+                    except:
                         print(f"[RobosuiteEnvWrapper] Error converting observation {key} to gym format: {value}")
                         processed_obs[key] = value # keep oiginal value
             # else: masked in the next wrappers
 
+        # PickPlace obs augmentation: append target bin position and can-to-target distance
+        if (cfg.ROBOSUITE.PICKPLACE_OBS_TARGET
+                and "PickPlace" in self.env_name
+                and "object-state" in processed_obs
+                and hasattr(self.env, 'target_bin_placements')
+                and hasattr(self.env, 'object_id')):
+            processed_obs["object-state"] = self._augment_pickplace_obs(
+                processed_obs["object-state"], obs_dict
+            )
 
         # Important because metadata will change during reset for Multi-morph
         processed_obs["robots_metadata_list"] = self.metadata_per_robot
 
         return processed_obs
 
+    def _augment_pickplace_obs(self, object_state, obs_dict):
+        """Append target bin position and can-to-target distance to object-state.
 
-    def step(self, action): 
-        action = np.clip(action, self.action_space.low, self.action_space.high) 
+        Adds 6 floats:
+          - target_bin_pos (3): where the can should be placed [x, y, z_bin + 0.05]
+          - can_to_target  (3): vector from can to target placement position
+
+        This gives the policy direct observability of the placement goal,
+        which is otherwise only visible to the reward function.
+        """
+        env = self.env
+        obj_idx = env.object_id
+        target_xy = env.target_bin_placements[obj_idx]  # (2,) or (3,) depending on version
+        bin_z = env.bin2_pos[2]
+        z_target = bin_z + 0.05
+
+        # Build full 3D target position
+        target_pos = np.array([target_xy[0], target_xy[1], z_target], dtype=np.float32)
+
+        # Get current can position from obs_dict
+        obj_name = env.objects[obj_idx].name
+        can_pos_key = f"{obj_name}_pos"
+        if can_pos_key in obs_dict:
+            can_pos = np.array(obs_dict[can_pos_key], dtype=np.float32)
+        else:
+            obj_body_id = env.obj_body_id[obj_name]
+            can_pos = env.sim.data.body_xpos[obj_body_id].copy().astype(np.float32)
+
+        can_to_target = target_pos - can_pos
+
+        augmented = np.concatenate([object_state, target_pos, can_to_target]).astype(np.float32)
+        return augmented
+
+
+    def _shape_pickplace_reward(self, base_reward):
+        """
+        Add dense reward for the PickPlace release/placement phase.
+
+        Robosuite's built-in shaped reward covers: reach(0-0.1), grasp(0.35),
+        lift(0.35-0.5), hover(0.5-0.7). There is no dense signal between
+        hovering and success (1.0). This fills that gap.
+
+        Bonuses while object is grasped and lifted:
+          1. Descent:    reward lowering toward the bin bottom
+          2. Proximity:  reward 3D closeness to the target placement
+
+        Bonus after release:
+          3. Release:    reward releasing the object near the target
+                         (bridges the reward drop when gripper opens)
+        """
+        env = self.env
+
+        if not hasattr(env, 'object_id') or not hasattr(env, 'target_bin_placements'):
+            return base_reward
+
+        obj_idx = env.object_id
+        obj_name = env.objects[obj_idx].name
+        obj_body_id = env.obj_body_id[obj_name]
+
+        obj_pos = env.sim.data.body_xpos[obj_body_id].copy()
+        target_bin_pos = env.target_bin_placements[obj_idx]
+        bin_z = env.bin2_pos[2]
+        z_target = bin_z + 0.05
+        placement_target = np.array([target_bin_pos[0], target_bin_pos[1], z_target])
+        placement_dist = np.linalg.norm(obj_pos - placement_target)
+
+        r_reach, r_grasp, r_lift, r_hover = env.staged_rewards()
+
+        is_grasping = env._check_grasp(
+            gripper=env.robots[0].gripper,
+            object_geoms=env.objects[obj_idx].contact_geoms
+        )
+
+        # Track whether object was recently lifted (persists after release)
+        if r_lift > 0.35:
+            self._pickplace_was_lifted = True
+        if not hasattr(self, '_pickplace_was_lifted'):
+            self._pickplace_was_lifted = False
+
+        # No bonus if object was never lifted this episode
+        if not self._pickplace_was_lifted:
+            return base_reward
+
+        bonus = 0.0
+
+        if is_grasping:
+            # While holding: reward descending and getting close to target
+            z_dist = max(obj_pos[2] - z_target, 0)
+            descent_bonus = (1 - np.tanh(15.0 * z_dist)) * cfg.ROBOSUITE.PICKPLACE_DESCENT_BONUS
+            proximity_bonus = (1 - np.tanh(10.0 * placement_dist)) * cfg.ROBOSUITE.PICKPLACE_PROXIMITY_BONUS
+            bonus = descent_bonus + proximity_bonus
+        else:
+            # Object was released: reward based on how close it is to target
+            # This signal survives the grasp-reward drop and tells the agent
+            # "letting go HERE was a good decision"
+            if placement_dist < 0.25:
+                release_bonus = (1 - np.tanh(20.0 * placement_dist)) * cfg.ROBOSUITE.PICKPLACE_RELEASE_BONUS
+                bonus = release_bonus
+
+        return base_reward + bonus
+
+    def step(self, action):
+        action = np.clip(action, self.action_space.low, self.action_space.high)
         obs, reward, done, info = self.env.step(action)
-        self._elapsed_steps += 1 
+        self._elapsed_steps += 1
 
-        # # robosuite and timelimt wrapper will handle this, but to be extra safe
-        # if self._elapsed_steps >= self.horizon:
-        #     done = True
-        #     info["TimeLimit.truncated"] = True # std Gym info flag 
-        
+        # PickPlace reward shaping: bridge the hover (0.7) → success (1.0) gap
+        if "PickPlace" in self.env_name and cfg.ROBOSUITE.PICKPLACE_REWARD_SHAPING:
+            if not hasattr(self, '_shaping_logged'):
+                print(f"[PickPlace Reward Shaping] ACTIVE for {self.env_name} "
+                      f"(Descent={cfg.ROBOSUITE.PICKPLACE_DESCENT_BONUS}, "
+                      f"Proximity={cfg.ROBOSUITE.PICKPLACE_PROXIMITY_BONUS}, "
+                      f"Release={cfg.ROBOSUITE.PICKPLACE_RELEASE_BONUS})")
+                self._shaping_logged = True
+            info["raw_reward_before_shaping"] = reward
+            reward = self._shape_pickplace_reward(reward)
+
         processed_obs = self._convert_observation(obs)
 
-        info["robot_names"] = [md["robot_name"] for md in self.metadata_per_robot] 
-        info["raw_reward"] = reward 
+        info["robot_names"] = [md["robot_name"] for md in self.metadata_per_robot]
+        info["raw_reward"] = reward
         info["action"] = action
         info["task_name"] = self.env_name
-        info["success"] = self.env._check_success() # returns np.false_ or np.true_ 
+        info["success"] = self.env._check_success() # returns np.false_ or np.true_
         info["name"] = "_".join(info["robot_names"]) + f"_{self.env_name}" # e.g. Panda_Lift
         if done:
             #For RecordEpisodeStatistics wrapper
@@ -767,15 +882,16 @@ class RobosuiteEnvWrapper(gym.Env):
 
         return processed_obs, reward, done, info
     
-    def reset(self, **kwargs): 
+    def reset(self, **kwargs):
         seed = kwargs.pop("seed", None)
         if seed is not None:
             self.seed(seed)
         obs_dict = self.env.reset(**kwargs)
-        self.metadata_per_robot = self._extract_robot_metadata() 
-        self.metadata["robots_metadata_list"] = self.metadata_per_robot 
+        self.metadata_per_robot = self._extract_robot_metadata()
+        self.metadata["robots_metadata_list"] = self.metadata_per_robot
 
-        self._elapsed_steps = 0 
+        self._elapsed_steps = 0
+        self._pickplace_was_lifted = False
         
         processed_obs = self._convert_observation(obs_dict)
         return processed_obs
@@ -863,6 +979,12 @@ class RobosuiteMLPFlattener(gym.ObservationWrapper):
             for k in keys_to_flatten
             if k in base_obs_space.spaces and hasattr(base_obs_space.spaces.get(k), 'shape') and base_obs_space.spaces.get(k).shape is not None
         )
+
+        # Account for PickPlace obs augmentation (target_bin_pos + can_to_target = 6 floats)
+        if (cfg.ROBOSUITE.PICKPLACE_OBS_TARGET
+                and hasattr(self.base_env, 'env_name')
+                and "PickPlace" in self.base_env.env_name):
+            self.max_flat_obs_dim += 6
 
         if self.max_flat_obs_dim == 0: 
             raise ValueError(f"[RobosuiteMLPFalttener] No keys to flatten, check the observation space.")

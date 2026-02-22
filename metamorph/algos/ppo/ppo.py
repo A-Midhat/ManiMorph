@@ -315,13 +315,13 @@ class PPO:
         torch.save([self.actor_critic, get_ob_rms(self.envs)], path)
         checkpoint_path = os.path.join(cfg.OUT_DIR, f"checkpoint_{cur_iter}.pt")
         torch.save([self.actor_critic, get_ob_rms(self.envs)], checkpoint_path)
-        if self.logger_backend == "wandb":
-            artifact = wandb.Artifact(
-                f"{cfg.ENV_NAME}-{cfg.ROBOSUITE.TASK_TYPE}-ST-{os.path.basename(cfg.OUT_DIR)}-run",
-                type="model"
-            )
-            artifact.add_dir(cfg.OUT_DIR)
-            wandb.log_artifact(artifact)
+        # if self.logger_backend == "wandb":
+        #     artifact = wandb.Artifact(
+        #         f"{cfg.ENV_NAME}-{cfg.ROBOSUITE.TASK_TYPE}-ST-{os.path.basename(cfg.OUT_DIR)}-run",
+        #         type="model"
+        #     )
+        #     artifact.add_dir(cfg.OUT_DIR)
+        #     wandb.log_artifact(artifact)
 
     def _log_stats(self, cur_iter):
         self._log_fps(cur_iter)

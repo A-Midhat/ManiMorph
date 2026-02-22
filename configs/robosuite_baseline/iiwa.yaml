@@ -7,7 +7,7 @@
 ENV_NAME: "Robosuite-v0"
 RNG_SEED: 1409
 DEVICE: "cuda:0"
-OUT_DIR: "./output/1409/IIWA_Wipe_1409"
+OUT_DIR: "./output/1409/IIWA_PickPlaceCan_1409_ObsTarget_BatchSize10240"
 
 LOGGING:
   USE_WANDB: True # Set to True to use Wandb
@@ -20,16 +20,23 @@ LOGGING:
 ROBOSUITE:
   TASK_TYPE: "SR"
   TRAINING_MORPHOLOGIES: ["IIWA"]
-  ENV_NAMES:            ["Wipe"]
+  ENV_NAMES:            ["PickPlaceCan"]
   CONTROLLERS:          ["OSC_POSE"] # Corresponding controller
-
+  # GRIPPER_TYPES: ["JacoThreeFingerGripper"] # best reward
+  # PickPlace obs: adds target_bin_pos(3) + can_to_target(3) to object-state
+  PICKPLACE_OBS_TARGET: True
+  # PickPlace reward shaping: descent + proximity (while grasping) + release bonus
+  PICKPLACE_REWARD_SHAPING: False
+  PICKPLACE_DESCENT_BONUS: 0.1
+  PICKPLACE_PROXIMITY_BONUS: 0.1
+  PICKPLACE_RELEASE_BONUS: 0.15
 ENV:
   KEYS_TO_KEEP: ["proprioceptive", "obs_padding_mask", "act_padding_mask", "edges", "context"] # "SWAT_RE", "traversals" Keys to use for MLP
 
 MODEL:
   TYPE: "mlp" # Use MLP model
   # OBS_TYPES are the keys expected by ActorCritic.forward
-  # RobosuiteMLPFlattener provides these keys.
+  # RobosuiteMLPFlattener provides these keys.  
   OBS_TYPES: ["proprioceptive", "obs_padding_mask", "act_padding_mask", "edges", "context"]
   OBS_TO_NORM: []
   # ACTION_STD: 0.1 # for osc pose
@@ -37,11 +44,11 @@ MODEL:
   MLP:
     LAYER_NUM: 4
 PPO:
-  MAX_STATE_ACTION_PAIRS: 1e7 
+  MAX_STATE_ACTION_PAIRS: 4e7 
   TIMESTEPS: 2560 
   NUM_ENVS: 8 
   KL_TARGET_COEF: 9.0
-  ENTROPY_COEF: 0.001
-  BATCH_SIZE: 5120 # dset(ts*num_env) >= batch_Stize
+  ENTROPY_COEF: 0.0
+  BATCH_SIZE: 10240 #5120 # dset(ts*num_env) >= batch_Stize
   BASE_LR: 0.0003 
 
