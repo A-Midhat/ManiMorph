@@ -48,7 +48,7 @@ PPO:
   TIMESTEPS: 2560 
   NUM_ENVS: 8 
   KL_TARGET_COEF: 9.0
-  ENTROPY_COEF: 0.0
+  ENTROPY_COEF: 0.01
   BATCH_SIZE: 10240 #5120 # dset(ts*num_env) >= batch_Stize
   BASE_LR: 0.0003 
 

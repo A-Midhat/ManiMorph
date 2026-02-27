@@ -758,6 +758,10 @@ class RobosuiteEnvWrapper(gym.Env):
 
         This gives the policy direct observability of the placement goal,
         which is otherwise only visible to the reward function.
+
+        In curriculum Stage 1 (Pick-and-Drop), target info is zeroed out
+        since the agent only needs to learn grasp-lift-release, not placement.
+        Observation shape stays constant across stages for compatibility.
         """
         env = self.env
         obj_idx = env.object_id
@@ -779,6 +783,12 @@ class RobosuiteEnvWrapper(gym.Env):
 
         can_to_target = target_pos - can_pos
 
+        # Stage 1: zero out target info (agent doesn't need placement goal yet)
+        stage = getattr(self, '_curriculum_stage', 3)
+        if stage == 1 and cfg.ROBOSUITE.PICKPLACE_CURRICULUM:
+            target_pos = np.zeros(3, dtype=np.float32)
+            can_to_target = np.zeros(3, dtype=np.float32)
+
         augmented = np.concatenate([object_state, target_pos, can_to_target]).astype(np.float32)
         return augmented
 
@@ -791,18 +801,17 @@ class RobosuiteEnvWrapper(gym.Env):
         lift(0.35-0.5), hover(0.5-0.7). There is no dense signal between
         hovering and success (1.0). This fills that gap.
 
-        Bonuses while object is grasped and lifted:
-          1. Descent:    reward lowering toward the bin bottom
-          2. Proximity:  reward 3D closeness to the target placement
-
-        Bonus after release:
-          3. Release:    reward releasing the object near the target
-                         (bridges the reward drop when gripper opens)
+        Curriculum stages modify bonus behavior:
+          Stage 1 (Pick-and-Drop): No placement bonuses, only base reward
+          Stage 2 (Lenient): Full shaping with lenient thresholds
+          Stage 3 (Full): Full shaping (current behavior)
         """
         env = self.env
 
         if not hasattr(env, 'object_id') or not hasattr(env, 'target_bin_placements'):
             return base_reward
+
+        stage = getattr(self, '_curriculum_stage', 3)
 
         obj_idx = env.object_id
         obj_name = env.objects[obj_idx].name
@@ -832,6 +841,17 @@ class RobosuiteEnvWrapper(gym.Env):
         if not self._pickplace_was_lifted:
             return base_reward
 
+        # Stage 1: No placement bonuses — only base reward matters
+        # The success definition change (in step()) provides the learning signal
+        if stage == 1:
+            # Small release bonus to encourage letting go
+            if not is_grasping:
+                table_z = env.table_offset[2] if hasattr(env, 'table_offset') else 0.8
+                if obj_pos[2] > table_z + 0.03:  # object didn't fall off table
+                    return base_reward + 0.1
+            return base_reward
+
+        # Stage 2 and 3: Full reward shaping
         bonus = 0.0
 
         if is_grasping:
@@ -842,9 +862,8 @@ class RobosuiteEnvWrapper(gym.Env):
             bonus = descent_bonus + proximity_bonus
         else:
             # Object was released: reward based on how close it is to target
-            # This signal survives the grasp-reward drop and tells the agent
-            # "letting go HERE was a good decision"
-            if placement_dist < 0.25:
+            release_radius = 0.25 if stage == 3 else 0.30  # Stage 2 is more lenient
+            if placement_dist < release_radius:
                 release_bonus = (1 - np.tanh(20.0 * placement_dist)) * cfg.ROBOSUITE.PICKPLACE_RELEASE_BONUS
                 bonus = release_bonus
 
@@ -872,16 +891,72 @@ class RobosuiteEnvWrapper(gym.Env):
         info["raw_reward"] = reward
         info["action"] = action
         info["task_name"] = self.env_name
-        info["success"] = self.env._check_success() # returns np.false_ or np.true_
         info["name"] = "_".join(info["robot_names"]) + f"_{self.env_name}" # e.g. Panda_Lift
+
+        # Success definition: curriculum stages override for PickPlace
+        if "PickPlace" in self.env_name and cfg.ROBOSUITE.PICKPLACE_CURRICULUM:
+            stage = getattr(self, '_curriculum_stage', 3)
+            if stage == 1:
+                # Stage 1: Success = lifted the object and then released it
+                is_grasping = self.env._check_grasp(
+                    gripper=self.env.robots[0].gripper,
+                    object_geoms=self.env.objects[self.env.object_id].contact_geoms
+                )
+                obj_body_id = self.env.obj_body_id[self.env.objects[self.env.object_id].name]
+                obj_z = self.env.sim.data.body_xpos[obj_body_id][2]
+                table_z = self.env.table_offset[2] if hasattr(self.env, 'table_offset') else 0.8
+                info["success"] = bool(
+                    self._pickplace_was_lifted
+                    and not is_grasping
+                    and obj_z > table_z + 0.03  # object still on table
+                )
+            elif stage == 2:
+                # Stage 2: Success = released near target
+                is_grasping = self.env._check_grasp(
+                    gripper=self.env.robots[0].gripper,
+                    object_geoms=self.env.objects[self.env.object_id].contact_geoms
+                )
+                obj_body_id = self.env.obj_body_id[self.env.objects[self.env.object_id].name]
+                obj_pos = self.env.sim.data.body_xpos[obj_body_id].copy()
+                target_xy = self.env.target_bin_placements[self.env.object_id]
+                bin_z = self.env.bin2_pos[2]
+                placement_target = np.array([target_xy[0], target_xy[1], bin_z + 0.05])
+                placement_dist = np.linalg.norm(obj_pos - placement_target)
+                lenient_radius = cfg.ROBOSUITE.PICKPLACE_LENIENT_RADIUS
+                info["success"] = bool(
+                    self._pickplace_was_lifted
+                    and not is_grasping
+                    and placement_dist < lenient_radius
+                )
+            else:
+                info["success"] = self.env._check_success()
+        else:
+            info["success"] = self.env._check_success()  # returns np.false_ or np.true_
+
         if done:
             #For RecordEpisodeStatistics wrapper
             info.setdefault("episode", {})
             info["episode"]["success"] = bool(info["success"])
-        info["name"] = "_".join(info["robot_names"]) + f"_{self.env_name}" # e.g. Panda_Lift
 
         return processed_obs, reward, done, info
     
+    def _load_curriculum_stage(self):
+        """Load current curriculum stage from file (for SubprocVecEnv sync)."""
+        if not cfg.ROBOSUITE.PICKPLACE_CURRICULUM:
+            self._curriculum_stage = 3  # full task
+            return
+        import json
+        stage_file = os.path.join(cfg.OUT_DIR, "curriculum_stage.json")
+        if os.path.exists(stage_file):
+            try:
+                with open(stage_file, "r") as f:
+                    data = json.load(f)
+                self._curriculum_stage = data.get("current_stage", cfg.ROBOSUITE.PICKPLACE_CURRICULUM_STAGE)
+            except (json.JSONDecodeError, IOError):
+                self._curriculum_stage = cfg.ROBOSUITE.PICKPLACE_CURRICULUM_STAGE
+        else:
+            self._curriculum_stage = cfg.ROBOSUITE.PICKPLACE_CURRICULUM_STAGE
+
     def reset(self, **kwargs):
         seed = kwargs.pop("seed", None)
         if seed is not None:
@@ -892,7 +967,11 @@ class RobosuiteEnvWrapper(gym.Env):
 
         self._elapsed_steps = 0
         self._pickplace_was_lifted = False
-        
+
+        # Load curriculum stage on each reset (pick up advances from training loop)
+        if "PickPlace" in self.env_name:
+            self._load_curriculum_stage()
+
         processed_obs = self._convert_observation(obs_dict)
         return processed_obs
 

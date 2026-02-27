@@ -76,7 +76,7 @@ ROBOSUITE:
   # PickPlace obs: adds target_bin_pos(3) + can_to_target(3) to object-state
   PICKPLACE_OBS_TARGET: True
   # PickPlace reward shaping: descent + proximity (while grasping) + release bonus
-  PICKPLACE_REWARD_SHAPING: True
+  PICKPLACE_REWARD_SHAPING: False
   PICKPLACE_DESCENT_BONUS: 0.1
   PICKPLACE_PROXIMITY_BONUS: 0.1
   PICKPLACE_RELEASE_BONUS: 0.15
@@ -98,7 +98,7 @@ PPO:
   TIMESTEPS: 2560 
   NUM_ENVS: 8 
   KL_TARGET_COEF: 9.0
-  ENTROPY_COEF: 0.0
+  ENTROPY_COEF: 0.01
   BATCH_SIZE: 10240 #5120 # dset(ts*num_env) >= batch_Stize
-  BASE_LR: 0.0003 
+  BASE_LR: 0.0003
 

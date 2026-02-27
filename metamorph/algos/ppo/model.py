@@ -12,6 +12,17 @@ from metamorph.utils import model as tu
 
 from .transformer import TransformerEncoder
 from .transformer import TransformerEncoderLayerResidual
+from .gnn import GNNEncoder, GNNEncoderLayerResidual, build_adjacency_matrix
+
+
+def symlog(x):
+    """Symmetric logarithmic compression (DreamerV3)."""
+    return torch.sign(x) * torch.log1p(torch.abs(x))
+
+
+def symexp(x):
+    """Inverse of symlog."""
+    return torch.sign(x) * (torch.exp(torch.abs(x)) - 1.0)
 
 import time
 import matplotlib.pyplot as plt
@@ -99,17 +110,32 @@ class TransformerModel(nn.Module):
             print ('use PE abs')
             self.pos_embedding = PositionalEncoding1D(self.d_model, self.seq_len)
 
-        # Transformer Encoder
-        encoder_layers = TransformerEncoderLayerResidual(
-            cfg.MODEL.LIMB_EMBED_SIZE,
-            self.model_args.NHEAD,
-            self.model_args.DIM_FEEDFORWARD,
-            self.model_args.DROPOUT,
-        )
+        # Encoder (Transformer or GNN)
+        self.use_gnn = (cfg.MODEL.TYPE == 'gnn')
 
-        self.transformer_encoder = TransformerEncoder(
-            encoder_layers, self.model_args.NLAYERS, norm=None,
-        )
+        if self.use_gnn:
+            gnn_cfg = cfg.MODEL.GNN
+            gnn_layer = GNNEncoderLayerResidual(
+                cfg.MODEL.LIMB_EMBED_SIZE,
+                nhead=gnn_cfg.NHEAD,
+                head_dim=gnn_cfg.HEAD_DIM,
+                dim_feedforward=gnn_cfg.DIM_FEEDFORWARD,
+                dropout=gnn_cfg.DROPOUT,
+                gnn_type=gnn_cfg.TYPE,
+            )
+            self.gnn_encoder = GNNEncoder(
+                gnn_layer, gnn_cfg.NUM_LAYERS, norm=None,
+            )
+        else:
+            encoder_layers = TransformerEncoderLayerResidual(
+                cfg.MODEL.LIMB_EMBED_SIZE,
+                self.model_args.NHEAD,
+                self.model_args.DIM_FEEDFORWARD,
+                self.model_args.DROPOUT,
+            )
+            self.transformer_encoder = TransformerEncoder(
+                encoder_layers, self.model_args.NLAYERS, norm=None,
+            )
 
         # Map encoded observations to per node action mu or critic value
         decoder_input_dim = self.d_model
@@ -398,34 +424,56 @@ class TransformerModel(nn.Module):
             # do not do dropout
             dropout_mask = 0.
 
-        if self.model_args.FIX_ATTENTION:
-            context_to_base = context_embedding_attention
-        else:
-            context_to_base = None
-        
-        if self.model_args.USE_SWAT_RE:
-            attn_mask = morphology_info['SWAT_RE']
-        else:
-            attn_mask = None
-        src_key_padding_mask = obs_mask
+        if self.use_gnn:
+            # GNN encoder: batch-first format (B, N, d_model)
+            obs_embed_bf = obs_embed.permute(1, 0, 2)  # (seq, batch, d) -> (batch, seq, d)
 
-        if return_attention:
-            obs_embed_t, attention_maps = self.transformer_encoder.get_attention_maps(
-                obs_embed, 
-                mask=attn_mask, 
-                src_key_padding_mask=src_key_padding_mask, 
-                context=context_to_base, 
-                morphology_info=morphology_info
-            )
+            # Build adjacency matrix from edges
+            edges = morphology_info.get('edges', None)
+            if edges is None:
+                # Fallback: full connectivity for valid nodes
+                adj = (~obs_mask).float().unsqueeze(-1) * (~obs_mask).float().unsqueeze(-2)
+            else:
+                adj = build_adjacency_matrix(edges, obs_mask)
+
+            if return_attention:
+                obs_embed_bf, attention_maps = self.gnn_encoder.get_attention_maps(
+                    obs_embed_bf, adj, obs_mask=obs_mask
+                )
+            else:
+                obs_embed_bf = self.gnn_encoder(obs_embed_bf, adj, obs_mask=obs_mask)
+
+            obs_embed_t = obs_embed_bf.permute(1, 0, 2)  # (batch, seq, d) -> (seq, batch, d)
         else:
-            # (num_limbs, batch_size, d_model)
-            obs_embed_t = self.transformer_encoder(
-                obs_embed, 
-                mask=attn_mask, 
-                src_key_padding_mask=src_key_padding_mask, 
-                context=context_to_base, 
-                morphology_info=morphology_info
-            )
+            # Transformer encoder
+            if self.model_args.FIX_ATTENTION:
+                context_to_base = context_embedding_attention
+            else:
+                context_to_base = None
+
+            if self.model_args.USE_SWAT_RE:
+                attn_mask = morphology_info['SWAT_RE']
+            else:
+                attn_mask = None
+            src_key_padding_mask = obs_mask
+
+            if return_attention:
+                obs_embed_t, attention_maps = self.transformer_encoder.get_attention_maps(
+                    obs_embed,
+                    mask=attn_mask,
+                    src_key_padding_mask=src_key_padding_mask,
+                    context=context_to_base,
+                    morphology_info=morphology_info
+                )
+            else:
+                # (num_limbs, batch_size, d_model)
+                obs_embed_t = self.transformer_encoder(
+                    obs_embed,
+                    mask=attn_mask,
+                    src_key_padding_mask=src_key_padding_mask,
+                    context=context_to_base,
+                    morphology_info=morphology_info
+                )
         
         decoder_input = obs_embed_t
         if "hfield" in cfg.ENV.KEYS_TO_KEEP and self.ext_feat_fusion == "late":
@@ -562,37 +610,33 @@ class ActorCritic(nn.Module):
     def __init__(self, obs_space, action_space):
         super(ActorCritic, self).__init__()
         self.seq_len = cfg.MODEL.MAX_LIMBS
-        if cfg.MODEL.TYPE == 'transformer':
+        if cfg.MODEL.TYPE in ('transformer', 'gnn'):
             self.v_net = TransformerModel(obs_space, 1)
         else:
             # MLP network
-            # would this work for osc_pose? TODO: check
             self.v_net = MLPModel(obs_space, cfg.MODEL.MAX_LIMBS)
 
         if cfg.ENV_NAME == "Unimal-v0":
-            if cfg.MODEL.TYPE == 'transformer':
+            if cfg.MODEL.TYPE in ('transformer', 'gnn'):
                 self.mu_net = TransformerModel(obs_space, 2)
             else:
                 self.mu_net = MLPModel(obs_space, cfg.MODEL.MAX_LIMBS * 2)
             self.num_actions = cfg.MODEL.MAX_LIMBS * 2
         elif cfg.ENV_NAME == 'Modular-v0':
-            if cfg.MODEL.TYPE == 'transformer':
+            if cfg.MODEL.TYPE in ('transformer', 'gnn'):
                 self.mu_net = TransformerModel(obs_space, 1)
             else:
                 self.mu_net = MLPModel(obs_space, cfg.MODEL.MAX_LIMBS)
             self.num_actions = cfg.MODEL.MAX_LIMBS
         elif cfg.ENV_NAME == "Robosuite-v0":
-            if cfg.MODEL.TYPE == 'transformer':
+            if cfg.MODEL.TYPE in ('transformer', 'gnn'):
                 # 6D => OSC_POSE, 1D => jnt space
                 self.mu_net = TransformerModel(obs_space, cfg.MODEL.TRANSFORMER.DECODER_OUT_DIM)
                 self.num_actions = cfg.MODEL.MAX_LIMBS * cfg.MODEL.TRANSFORMER.DECODER_OUT_DIM
             else:
-                # hard coded it 
+                # hard coded it
                 self.mu_net = MLPModel(obs_space, action_space.shape[0])
-                # OSC each node produces 6 action and only hand and gripper are left 
-                # jnt each node produces 1 action
                 self.num_actions = action_space.shape[0]
-            # self.num_actions = cfg.MODEL.MAX_LIMBS * cfg.MODEL.TRANSFORMER.DECODER_OUT_DIM
         else:
             raise ValueError("[ActorCritic] Unsupported ENV_NAME")
 
@@ -632,15 +676,18 @@ class ActorCritic(nn.Module):
         if cfg.MODEL.TRANSFORMER.USE_SWAT_RE:
             # (batch_size, seq_len, traversal_num) ->(seq_len, batch_size, traversal_num)
             morphology_info['SWAT_RE'] = obs_dict['SWAT_RE']
-        
+        # Pass edges for GNN adjacency construction
+        if cfg.MODEL.TYPE == 'gnn':
+            morphology_info['edges'] = edges
+
         if len(morphology_info.keys()) == 0:
             morphology_info = None
 
         obs_mask = obs_mask.bool()
         act_mask = act_mask.bool()
 
-        # reshape the obs for transformer input
-        if cfg.MODEL.TYPE == 'transformer':
+        # reshape the obs for transformer/GNN input (seq_first format)
+        if cfg.MODEL.TYPE in ('transformer', 'gnn'):
             obs = obs.reshape(batch_size, self.seq_len, -1).permute(1, 0, 2)
             obs_context = obs_context.reshape(batch_size, self.seq_len, -1).permute(1, 0, 2)
 
@@ -680,9 +727,10 @@ class ActorCritic(nn.Module):
             self.limb_logp = logp
             logp = logp.sum(-1, keepdim=True)
 
-            entropy = pi.entropy()           # same shape as logp before sum
+            entropy = pi.entropy()                                    # (B, action_dim)
             entropy[act_mask_full] = 0.0
-            entropy = entropy.mean()
+            num_valid_per_sample = (~act_mask_full).float().sum(-1)   # (B,)
+            entropy = entropy.sum(-1) / num_valid_per_sample.clamp(min=1)  # (B,) per-sample
 
             return val, pi, logp, entropy, dropout_mask_v, dropout_mask_mu
 

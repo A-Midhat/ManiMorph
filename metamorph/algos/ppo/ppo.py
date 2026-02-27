@@ -13,6 +13,7 @@ from metamorph.utils import file as fu
 from metamorph.utils import model as mu
 from metamorph.utils import optimizer as ou
 from metamorph.utils.meter import TrainMeter
+from metamorph.algos.ppo.model import symlog, symexp
 
 import wandb
 
@@ -209,6 +210,10 @@ class PPO:
                 if stats["success_rate"]:
                     self.log_metric({f"Task_Metrics/{task_name}/Mean_Success_Rate": stats["success_rate"][-1]}, env_step)
 
+            # PickPlace curriculum advancement
+            if cfg.ROBOSUITE.PICKPLACE_CURRICULUM:
+                self._advance_pickplace_curriculum(cur_iter, env_step)
+
             # ----------Log each morphs stats --------------
 
             if len(self.train_meter.overall_mean_ep_rews["reward"]):
@@ -238,7 +243,11 @@ class PPO:
     # Add task_id_map as an argument
     def train_on_batch(self, cur_iter, task_id_map):
 
-        adv = self.buffer.ret - self.buffer.val
+        if cfg.PPO.USE_SYMLOG_CRITIC:
+            # Critic values are in symlog space; convert to original for advantages
+            adv = self.buffer.ret - symexp(self.buffer.val)
+        else:
+            adv = self.buffer.ret - self.buffer.val
         adv = (adv - adv.mean()) / (adv.std() + 1e-5)
 
         for i in range(cfg.PPO.EPOCHS):
@@ -271,16 +280,31 @@ class PPO:
 
                 pi_loss = -torch.min(surr1, surr2).mean()
 
+                # Value loss: with symlog, targets are transformed to symlog space
+                val_target = symlog(batch["ret"]) if cfg.PPO.USE_SYMLOG_CRITIC else batch["ret"]
+
                 if cfg.PPO.USE_CLIP_VALUE_FUNC:
                     val_pred_clip = batch["val"] + (val - batch["val"]).clamp(-clip_ratio, clip_ratio)
-                    val_loss = (val - batch["ret"]).pow(2)
-                    val_loss_clip = (val_pred_clip - batch["ret"]).pow(2)
+                    val_loss = (val - val_target).pow(2)
+                    val_loss_clip = (val_pred_clip - val_target).pow(2)
                     val_loss = 0.5 * torch.max(val_loss, val_loss_clip).mean()
                 else:
-                    val_loss = 0.5 * (batch["ret"] - val).pow(2).mean()
+                    val_loss = 0.5 * (val_target - val).pow(2).mean()
+
+                # Entropy loss: ent is (B,) per-sample entropy
+                if cfg.PPO.TASK_ENTROPY_COEFS:
+                    task_ids = task_id_map[batch['unimal_ids']]
+                    task_ent_coefs = torch.tensor(
+                        cfg.PPO.TASK_ENTROPY_COEFS,
+                        device=self.device, dtype=torch.float32
+                    )
+                    sample_ent_coefs = task_ent_coefs[task_ids]
+                    ent_loss = (ent * sample_ent_coefs).mean()
+                else:
+                    ent_loss = ent.mean() * cfg.PPO.ENTROPY_COEF
 
                 self.optimizer.zero_grad()
-                loss = val_loss * cfg.PPO.VALUE_COEF + pi_loss - ent * cfg.PPO.ENTROPY_COEF
+                loss = val_loss * cfg.PPO.VALUE_COEF + pi_loss - ent_loss
                 loss.backward()
 
                 norm = nn.utils.clip_grad_norm_(self.actor_critic.parameters(), cfg.PPO.MAX_GRAD_NORM)
@@ -308,6 +332,70 @@ class PPO:
                         if weight.grad is not None:
                             self.log_metric({f"gradients/{name}": wandb.Histogram(weight.grad.cpu().detach().numpy())
                                              } if self.logger_backend == "wandb" else {f"gradients/{name}": weight.grad.cpu().detach().numpy()}, self.env_steps_done(cur_iter))
+
+    def _advance_pickplace_curriculum(self, cur_iter, env_step):
+        """Check PickPlace success rate and advance curriculum stage if threshold met."""
+        import json
+
+        stage_file = os.path.join(cfg.OUT_DIR, "curriculum_stage.json")
+
+        # Load current stage
+        current_stage = cfg.ROBOSUITE.PICKPLACE_CURRICULUM_STAGE
+        if os.path.exists(stage_file):
+            try:
+                with open(stage_file, "r") as f:
+                    data = json.load(f)
+                current_stage = data.get("current_stage", current_stage)
+            except (json.JSONDecodeError, IOError):
+                pass
+
+        if current_stage >= 3:
+            return  # Already at final stage
+
+        # Collect PickPlace success rates across all robot-task combos
+        pickplace_srs = []
+        for task_name, stats in self.train_meter.per_task_stats.items():
+            if "PickPlace" in task_name and stats["success_rate"]:
+                window = cfg.ROBOSUITE.PICKPLACE_CURRICULUM_WINDOW
+                recent = stats["success_rate"][-window:]
+                if recent:
+                    pickplace_srs.append(np.mean(recent))
+
+        if not pickplace_srs:
+            return
+
+        avg_sr = np.mean(pickplace_srs)
+
+        # Check advancement thresholds
+        min_iters = cfg.ROBOSUITE.PICKPLACE_CURRICULUM_MIN_ITERS
+        threshold = (cfg.ROBOSUITE.PICKPLACE_S1_THRESHOLD if current_stage == 1
+                     else cfg.ROBOSUITE.PICKPLACE_S2_THRESHOLD)
+
+        if cur_iter >= min_iters and avg_sr >= threshold:
+            new_stage = current_stage + 1
+            print(f"\n[CURRICULUM] Advancing PickPlace: Stage {current_stage} -> {new_stage} "
+                  f"(SR={avg_sr:.3f} >= {threshold}, iter={cur_iter})\n")
+            self.log_metric({"Curriculum/PickPlace_Stage": new_stage}, env_step)
+            stage_data = {
+                "current_stage": new_stage,
+                "advanced_at_iter": cur_iter,
+                "advanced_at_env_step": env_step,
+                "success_rate_at_advance": float(avg_sr),
+            }
+            with open(stage_file, "w") as f:
+                json.dump(stage_data, f, indent=2)
+        else:
+            # Write current state for SubprocVecEnv workers to read
+            stage_data = {
+                "current_stage": current_stage,
+                "advanced_at_iter": None,
+            }
+            if not os.path.exists(stage_file):
+                with open(stage_file, "w") as f:
+                    json.dump(stage_data, f, indent=2)
+
+            # Log current stage
+            self.log_metric({"Curriculum/PickPlace_Stage": current_stage}, env_step)
 
     def save_model(self, cur_iter, path=None):
         if not path:

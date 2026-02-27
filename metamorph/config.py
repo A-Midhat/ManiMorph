@@ -86,7 +86,7 @@ _C.ROBOSUITE.EXTERO_KEYS = ["object-state"]
 
 # PickPlaceCan reward shaping for the release/placement phase
 # Fills the gap between hover (0.7) and success (1.0) with dense signals
-_C.ROBOSUITE.PICKPLACE_REWARD_SHAPING = True
+_C.ROBOSUITE.PICKPLACE_REWARD_SHAPING = False
 _C.ROBOSUITE.PICKPLACE_DESCENT_BONUS = 0.1    # Bonus for lowering can toward bin
 _C.ROBOSUITE.PICKPLACE_PROXIMITY_BONUS = 0.1  # Bonus for 3D proximity to target placement
 _C.ROBOSUITE.PICKPLACE_RELEASE_BONUS = 0.15   # Bonus for releasing object near target
@@ -94,6 +94,19 @@ _C.ROBOSUITE.PICKPLACE_RELEASE_BONUS = 0.15   # Bonus for releasing object near 
 # PickPlaceCan observation augmentation
 # Adds target bin position and can-to-target distance to object-state
 _C.ROBOSUITE.PICKPLACE_OBS_TARGET = True
+
+# PickPlaceCan curriculum learning (3-stage)
+# Stage 1: Pick-and-Drop (learn that releasing is OK)
+# Stage 2: PickPlace-Lenient (release within radius of target)
+# Stage 3: Full PickPlaceCan (strict Robosuite success)
+_C.ROBOSUITE.PICKPLACE_CURRICULUM = False
+_C.ROBOSUITE.PICKPLACE_CURRICULUM_STAGE = 1      # starting stage (1, 2, or 3)
+_C.ROBOSUITE.PICKPLACE_S1_THRESHOLD = 0.40       # success rate to advance from Stage 1
+_C.ROBOSUITE.PICKPLACE_S2_THRESHOLD = 0.30       # success rate to advance from Stage 2
+_C.ROBOSUITE.PICKPLACE_CURRICULUM_WINDOW = 20     # rolling avg window (in log periods)
+_C.ROBOSUITE.PICKPLACE_CURRICULUM_MIN_ITERS = 200 # min iters before advancing
+_C.ROBOSUITE.PICKPLACE_LENIENT_RADIUS = 0.15     # Stage 2: success if within this dist
+_C.ROBOSUITE.PICKPLACE_DROP_HEIGHT = 0.10         # Stage 1: min lift height before release
 
 _C.ROBOSUITE.OBJECTS = CN()
 _C.ROBOSUITE.OBJECTS.CUBE_SCALE = 1.0 # FOR CUSTOM ENV
@@ -349,6 +362,13 @@ _C.PPO.USE_CLIP_VALUE_FUNC = True
 # Entropy term coefficient
 _C.PPO.ENTROPY_COEF = 0.0
 
+# Task-specific entropy coefficients (overrides ENTROPY_COEF when non-empty)
+# Order must match sorted(set(ROBOSUITE.ENV_NAMES)): e.g. [Door, Lift, PickPlaceCan, Wipe]
+_C.PPO.TASK_ENTROPY_COEFS = []
+
+# Symlog critic transformation (DreamerV3) for reward scale robustness
+_C.PPO.USE_SYMLOG_CRITIC = False
+
 # Max timesteps per rollout
 _C.PPO.TIMESTEPS = 2560
 
@@ -495,6 +515,16 @@ _C.MODEL.TYPE = 'transformer'
 _C.MODEL.MLP = CN()
 _C.MODEL.MLP.HIDDEN_DIM = 256
 _C.MODEL.MLP.LAYER_NUM = 3
+
+# hyperparameters for GNN model
+_C.MODEL.GNN = CN()
+_C.MODEL.GNN.TYPE = "gat"              # "gat" or "gcn"
+_C.MODEL.GNN.NUM_LAYERS = 5
+_C.MODEL.GNN.NHEAD = 2
+_C.MODEL.GNN.HEAD_DIM = 64
+_C.MODEL.GNN.DIM_FEEDFORWARD = 1024
+_C.MODEL.GNN.DROPOUT = 0.0
+_C.MODEL.GNN.OBJ_CONNECTIVITY = "gripper_hand"  # "gripper_hand", "all", "none"
 
 # hyperparameters for transformers
 _C.MODEL.TRANSFORMER = CN()

@@ -5,6 +5,7 @@ from torch.utils.data.sampler import BatchSampler
 from torch.utils.data.sampler import SubsetRandomSampler
 
 from metamorph.config import cfg
+from .model import symlog, symexp
 
 
 class Buffer(object):
@@ -86,6 +87,11 @@ class Buffer(object):
         gamma, gae_lambda = cfg.PPO.GAMMA, cfg.PPO.GAE_LAMBDA
         # val: (T+1, P, 1), self.val: (T, P, 1) next_value: (P, 1)
         val = torch.cat((self.val.squeeze(), next_value.t())).unsqueeze(2)
+
+        if cfg.PPO.USE_SYMLOG_CRITIC:
+            # Critic outputs are in symlog space; convert to original for GAE
+            val = symexp(val)
+
         gae = 0
         for step in reversed(range(cfg.PPO.TIMESTEPS)):
             delta = (

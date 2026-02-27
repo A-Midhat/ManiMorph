@@ -43,7 +43,7 @@ def _build_inner_robosuite_stack(config_dict):
     
     if cfg.MODEL.TYPE == "mlp":
         wrapped_env = RobosuiteMLPFlattener(base_env)
-    elif cfg.MODEL.TYPE == "transformer":
+    elif cfg.MODEL.TYPE in ("transformer", "gnn"):
         wrapped_env = RobosuiteNodeCentricObservation(base_env)
         wrapped_env = RobosuiteNodeCentricAction(wrapped_env)
     else:
