@@ -463,6 +463,8 @@ _C.MODEL.ADD_OBJECT_NODE = False
 _C.MODEL.OBJECT_POSE_IN_CONTEXT = False 
 # MT
 _C.MODEL.TASK_EMBED_DIM = 0
+# Late fusion: concatenate task embedding to decoder_input (for non-FiLM methods)
+_C.MODEL.TASK_LATE_FUSION = False
 ##########################
 ##########################
 # Fixed std value
@@ -593,6 +595,9 @@ _C.MODEL.TRANSFORMER.HFIELD_IN_FIX_ATTENTION = False
 _C.MODEL.TRANSFORMER.USE_MORPHOLOGY_INFO_IN_ATTENTION = False
 # use SWAT PE
 _C.MODEL.TRANSFORMER.USE_SWAT_PE = False
+# SWAT PE mode: "full" uses all 3 traversals (pre, inlcrs, postlcrs),
+# "chain" uses only 2 (pre, inlcrs) since inlcrs == postlcrs for chain topologies
+_C.MODEL.TRANSFORMER.SWAT_PE_MODE = "full"
 _C.MODEL.TRANSFORMER.TRAVERSALS = ['pre', 'inlcrs', 'postlcrs']
 # use SWAT RE
 _C.MODEL.TRANSFORMER.USE_SWAT_RE = False

@@ -164,19 +164,23 @@ class TransformerModel(nn.Module):
             if self.ext_feat_fusion == "late" and "hfield" in cfg.ENV.KEYS_TO_KEEP:
                 self.hfield_encoder = GlobalObsEncoder(obs_space.spaces["hfield"].shape[0])
                 decoder_input_dim += self.hfield_encoder.obs_feat_dim
-            # for robosuite 
-            if self.ext_feat_fusion == "late" and "object-state" in cfg.ENV.KEYS_TO_KEEP:
+            # for robosuite
+            # Only create object_encoder for late fusion if NOT using object-as-node
+            # (when ADD_OBJECT_NODE=True, object info flows through the node graph, not late fusion)
+            if self.ext_feat_fusion == "late" and "object-state" in cfg.ENV.KEYS_TO_KEEP and not cfg.MODEL.ADD_OBJECT_NODE:
                 self.object_encoder = GlobalObsEncoder(obs_space.spaces["object-state"].shape[0])
                 decoder_input_dim += self.object_encoder.obs_feat_dim
-        
+
 
         # task embed
         if cfg.MODEL.TASK_EMBED_DIM > 0:
             unique_tasks = sorted(list(set(cfg.ROBOSUITE.ENV_NAMES)))
             num_tasks = len(unique_tasks)
             self.task_embed = nn.Embedding(num_tasks, cfg.MODEL.TASK_EMBED_DIM)
-            
-        
+            # Late fusion: add task_embed_dim to decoder input for non-FiLM methods
+            if cfg.MODEL.TASK_LATE_FUSION and not self.model_args.USE_HN_TASK:
+                decoder_input_dim += cfg.MODEL.TASK_EMBED_DIM
+
         if self.model_args.PER_NODE_DECODER:
             # only support a single output layer
             initrange = cfg.MODEL.TRANSFORMER.DECODER_INIT
@@ -225,15 +229,15 @@ class TransformerModel(nn.Module):
                     nn.ReLU(), 
                 )
 
-        if self.model_args.HYPERNET:
-            print ('use HN')
+        if self.model_args.HYPERNET or self.model_args.USE_HN_TASK:
+            print ('use HN' if self.model_args.HYPERNET else 'use HN context for FiLM')
             # the network to generate context embedding from the morphology context
             context_obs_size = obs_space["context"].shape[0] // self.seq_len
             self.context_embed_HN = nn.Linear(context_obs_size, self.model_args.CONTEXT_EMBED_SIZE)
-            
+
             # HN_Embed and HN_Decoder should only use morphology context (task-agnostic)
             hn_morphology_input_dim = self.model_args.CONTEXT_EMBED_SIZE
-            
+
             if self.model_args.HN_CONTEXT_ENCODER == 'linear': # the default architecture choice
                 modules = [nn.ReLU()]
                 for _ in range(self.model_args.HN_CONTEXT_LAYER_NUM):
@@ -250,7 +254,8 @@ class TransformerModel(nn.Module):
                 self.context_encoder_HN = TransformerEncoder(
                     context_encoder_layers, self.model_args.HN_CONTEXT_LAYER_NUM, norm=None,
                 )
-            
+
+        if self.model_args.HYPERNET:
             # HN_Embed uses only morphology context (task-agnostic)
             self.hnet_embed_weight = nn.Linear(hn_morphology_input_dim, limb_obs_size * self.d_model)
             self.hnet_embed_bias = nn.Linear(hn_morphology_input_dim, self.d_model)
@@ -355,7 +360,7 @@ class TransformerModel(nn.Module):
         # Compute the pure morphology context (task-agnostic)
         # This will be used by both morphology HNs and task HN (but task HN gets additional info)
         pure_morphology_context = None
-        if self.model_args.HYPERNET:
+        if self.model_args.HYPERNET or self.model_args.USE_HN_TASK:
             pure_morphology_context = self.context_embed_HN(obs_context)
             pure_morphology_context = self.context_encoder_HN(pure_morphology_context)
 
@@ -483,7 +488,14 @@ class TransformerModel(nn.Module):
             # Only add object-state to decoder if NOT using the object-node architecture
             decoder_input = torch.cat([decoder_input, object_obs], axis=2)
 
-        if self.model_args.USE_HN_TASK and cfg.MODEL.ADD_OBJECT_NODE:
+        # Late-fusion task embedding for non-FiLM methods
+        if cfg.MODEL.TASK_LATE_FUSION and not self.model_args.USE_HN_TASK and cfg.MODEL.TASK_EMBED_DIM > 0:
+            task_indices = unimal_ids.squeeze() if len(unimal_ids.shape) > 1 else unimal_ids
+            task_emb = self.task_embed(task_indices)  # [batch_size, task_embed_dim]
+            task_emb_broadcast = task_emb.unsqueeze(0).expand(self.seq_len, -1, -1)  # [seq_len, batch_size, task_embed_dim]
+            decoder_input = torch.cat([decoder_input, task_emb_broadcast], dim=-1)
+
+        if self.model_args.USE_HN_TASK:
             # Get context based on FILM_CONTEXT_MODE
             film_context_mode = getattr(self.model_args, 'FILM_CONTEXT_MODE', 'avg_nodes')
             
@@ -572,8 +584,17 @@ class SWATPEEncoder(nn.Module):
         super().__init__()
         self.seq_len = seq_len
         self.d_model = d_model
-        self.pe_dim = [d_model // len(cfg.MODEL.TRANSFORMER.TRAVERSALS) for _ in cfg.MODEL.TRANSFORMER.TRAVERSALS]
-        self.pe_dim[-1] = d_model - self.pe_dim[0] * (len(cfg.MODEL.TRANSFORMER.TRAVERSALS) - 1)
+
+        pe_mode = cfg.MODEL.TRANSFORMER.SWAT_PE_MODE
+        all_traversals = cfg.MODEL.TRANSFORMER.TRAVERSALS
+        if pe_mode == "chain":
+            # Only use first 2 traversals (pre + inlcrs); postlcrs is redundant for chains
+            self.num_traversals = min(2, len(all_traversals))
+        else:
+            self.num_traversals = len(all_traversals)
+
+        self.pe_dim = [d_model // self.num_traversals] * self.num_traversals
+        self.pe_dim[-1] = d_model - self.pe_dim[0] * (self.num_traversals - 1)
         print (self.pe_dim)
         self.swat_pe = nn.ModuleList([nn.Embedding(seq_len, dim) for dim in self.pe_dim])
 
@@ -584,7 +605,7 @@ class SWATPEEncoder(nn.Module):
         """
         embeddings = []
         batch_size = x.size(1)
-        for i in range(len(cfg.MODEL.TRANSFORMER.TRAVERSALS)):
+        for i in range(self.num_traversals):
             idx = indexes[:, :, i]
             pe = self.swat_pe[i](idx)
             embeddings.append(pe)

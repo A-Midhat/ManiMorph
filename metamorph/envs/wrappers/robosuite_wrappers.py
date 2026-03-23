@@ -1333,7 +1333,6 @@ class RobosuiteNodeCentricObservation(gym.ObservationWrapper):
                 ('node_type_encoding', 4),
                 ('target_pos', 3),              # Primary position (cube, handle, centroid)
                 ('object_size', 3),             # Primary object(table) size
-                ('task_embedding', cfg.MODEL.TASK_EMBED_DIM)
             ]
         }
 
@@ -2084,7 +2083,7 @@ class RobosuiteNodeCentricObservation(gym.ObservationWrapper):
                              elif key in ['joint_damping', 'joint_frictionloss', 'joint_armature']:
                                  dof_ids = []
                                  # Correctly get DOF count from joint type (e.g., hinge is 1 DOF, ball is 3 DOFs)
-                                 dof_count_for_jnt_type = {0: 1, 1: 1, 2: 3, 3: 0} # 0:hinge, 1:slide, 2:ball, 3:free (unused)
+                                 dof_count_for_jnt_type = {0: 6, 1: 3, 2: 1, 3: 1}  # mjJNT_FREE=0(6dof), mjJNT_BALL=1(3dof), mjJNT_SLIDE=2(1dof), mjJNT_HINGE=3(1dof)
                                  for j_id in mujoco_joint_ids:
                                      dof_start = self.model.jnt_dofadr[j_id]
                                      # Get actual dof count for this joint type
@@ -2185,7 +2184,6 @@ class RobosuiteNodeCentricObservation(gym.ObservationWrapper):
         #     self._pad_and_assign(object_node_idx, context_features_obj, self.node_context_global, self.context_obs_size)
         # ###########################################################
         if cfg.MODEL.ADD_OBJECT_NODE:
-            task_embedding_placeholder = np.zeros(cfg.MODEL.TASK_EMBED_DIM, dtype=np.float32)
             object_node_idx = self.global_max_limbs - 1
             universal_object_state = self._parse_object_state(obs_dict)
             
@@ -2209,11 +2207,6 @@ class RobosuiteNodeCentricObservation(gym.ObservationWrapper):
             for key, _ in self.context_feat_cfg['object']:
                 if key == 'node_type_encoding':
                     context_features_obj.append(np.array([0, 0, 0, 1], dtype=np.float32))
-                elif key == 'task_embedding':
-                    task_idx = cfg.ROBOSUITE.ENV_NAMES.index(self.base_env_ref.env_name)
-                    if cfg.MODEL.TASK_EMBED_DIM > 0:
-                        task_embedding_placeholder[0] = task_idx
-                    context_features_obj.append(task_embedding_placeholder)
                 elif key == 'target_pos':
                     # Only include target_pos in context if OBJECT_POSE_IN_CONTEXT is True
                     if cfg.MODEL.OBJECT_POSE_IN_CONTEXT:
