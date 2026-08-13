@@ -13,14 +13,21 @@ module load StdEnv/2023 python/3.11 gcc opencv mujoco/3.3.0
 VENV_DIR="${MANIMORPH_VENV:-$SCRATCH/venvs/manimorph-icra27-py311}"
 WHEELHOUSE="${MANIMORPH_WHEELHOUSE:-$SCRATCH/wheelhouse}"
 
-if [ -e "$VENV_DIR" ]; then
-    echo "Environment already exists: $VENV_DIR" >&2
-    echo "Remove or rename it explicitly before rebuilding." >&2
-    exit 1
-fi
-
 mkdir -p "$(dirname "$VENV_DIR")" "$WHEELHOUSE"
-virtualenv --no-download "$VENV_DIR"
+if [ -f "$VENV_DIR/.manimorph-ready" ]; then
+    echo "Environment already verified: $VENV_DIR"
+    exit 0
+fi
+if [ -e "$VENV_DIR" ]; then
+    if [ ! -x "$VENV_DIR/bin/python" ]; then
+        echo "Incomplete path is not a usable virtual environment: $VENV_DIR" >&2
+        echo "Rename it explicitly before rebuilding." >&2
+        exit 1
+    fi
+    echo "Resuming incomplete environment: $VENV_DIR"
+else
+    virtualenv --no-download "$VENV_DIR"
+fi
 source "$VENV_DIR/bin/activate"
 
 python -m pip install \
@@ -28,6 +35,7 @@ python -m pip install \
     --find-links "$WHEELHOUSE" \
     -r requirements-cluster.txt
 python -m pip install --no-deps -e .
+python -m pip check
 
 python - <<'PY'
 from importlib.metadata import version
