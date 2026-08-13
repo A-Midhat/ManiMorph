@@ -227,6 +227,7 @@ if [ "$DRY_RUN" = false ]; then
         echo "SCRATCH is not set; run this command from the cluster login node" >&2
         exit 1
     fi
+    module load StdEnv/2023 python/3.11 gcc opencv mujoco/3.3.0
     VENV_DIR="${MANIMORPH_VENV:-$SCRATCH/venvs/manimorph-icra27-py311}"
     if [ ! -f "$VENV_DIR/.manimorph-ready" ] || [ ! -x "$VENV_DIR/bin/python" ]; then
         echo "Verified environment not found: $VENV_DIR" >&2
@@ -237,8 +238,14 @@ if [ "$DRY_RUN" = false ]; then
     "$VENV_DIR/bin/python" - <<'PY'
 from importlib.metadata import version
 
-if version("wandb") != "0.22.3":
-    raise RuntimeError(f"Expected wandb 0.22.3, found {version('wandb')}")
+from packaging.version import Version
+
+wandb_version = version("wandb")
+mujoco_version = version("mujoco")
+if Version(wandb_version).base_version != "0.27.2":
+    raise RuntimeError(f"Expected wandb 0.27.2, found {wandb_version}")
+if Version(mujoco_version).base_version != "3.3.0":
+    raise RuntimeError(f"Expected mujoco 3.3.0, found {mujoco_version}")
 print("Cluster Python environment verified")
 PY
     if [ "$WANDB_MODE_REQUEST" = "online" ]; then

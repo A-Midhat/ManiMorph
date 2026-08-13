@@ -171,6 +171,8 @@ fi
 python - <<'PY'
 from importlib.metadata import version
 
+from packaging.version import Version
+
 import gym
 import lxml
 import mujoco
@@ -178,8 +180,12 @@ import robosuite
 import torch
 import wandb
 
-if version("wandb") != "0.22.3":
-    raise RuntimeError(f"Expected wandb 0.22.3, found {version('wandb')}")
+wandb_version = version("wandb")
+mujoco_version = version("mujoco")
+if Version(wandb_version).base_version != "0.27.2":
+    raise RuntimeError(f"Expected wandb 0.27.2, found {wandb_version}")
+if Version(mujoco_version).base_version != "3.3.0":
+    raise RuntimeError(f"Expected mujoco 3.3.0, found {mujoco_version}")
 if not torch.cuda.is_available():
     raise RuntimeError("CUDA is unavailable in the Slurm job")
 print(f"torch={torch.__version__} wandb={wandb.__version__} CUDA={torch.cuda.get_device_name(0)}")

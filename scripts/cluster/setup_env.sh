@@ -32,6 +32,8 @@ python -m pip install --no-deps -e .
 python - <<'PY'
 from importlib.metadata import version
 
+from packaging.version import Version
+
 import gym
 import lxml
 import mujoco
@@ -42,8 +44,14 @@ import tensorboard
 import torch
 import wandb
 
-assert version("wandb") == "0.22.3", version("wandb")
-print(f"Python environment ready: torch={torch.__version__}, wandb={wandb.__version__}")
+wandb_version = version("wandb")
+mujoco_version = version("mujoco")
+assert Version(wandb_version).base_version == "0.27.2", wandb_version
+assert Version(mujoco_version).base_version == "3.3.0", mujoco_version
+print(
+    f"Python environment ready: torch={torch.__version__}, "
+    f"mujoco={mujoco.__version__}, wandb={wandb.__version__}"
+)
 PY
 
 python -m pip freeze > "$VENV_DIR/requirements.freeze.txt"
