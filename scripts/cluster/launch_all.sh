@@ -1,126 +1,356 @@
 #!/bin/bash
-# ============================================================
-# ManiMorph Cluster Experiment Launcher
-# Submits all method x seed combinations as parallel SLURM jobs
-#
-# Usage:
-#   bash scripts/cluster/launch_all.sh          # Submit all 21 jobs
-#   bash scripts/cluster/launch_all.sh --dry-run # Preview without submitting
-#   bash scripts/cluster/launch_all.sh --method manimorph  # Submit one method only
-# ============================================================
 
-set -e
+# Submit the ICRA27 ManiMorph benchmark in matched seed/controller batches.
+
+set -euo pipefail
+
+REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+cd "$REPO_ROOT"
 
 DRY_RUN=false
+SMOKE=false
 FILTER_METHOD=""
+FILTER_SEED=""
+FILTER_CONTROLLER=""
+GRES="${GRES_OVERRIDE:-gpu:a100_2g.10gb:1}"
+WANDB_MODE_REQUEST="${WANDB_MODE_OVERRIDE:-online}"
+WANDB_PROJECT_REQUEST="${WANDB_PROJECT_OVERRIDE:-ICRA27-ManiMorph-5R3T}"
+WANDB_ENTITY_REQUEST="${WANDB_ENTITY_OVERRIDE:-alimidhat62-org}"
+RUN_ID="${RUN_ID_OVERRIDE:-}"
+NICE_STEP="${NICE_STEP_OVERRIDE:-1000}"
 
-for arg in "$@"; do
-    case $arg in
-        --dry-run) DRY_RUN=true ;;
-        --method) shift; FILTER_METHOD=$2 ;;
-        --method=*) FILTER_METHOD="${arg#*=}" ;;
+usage() {
+    cat <<'EOF'
+Usage: bash scripts/cluster/launch_all.sh [options]
+
+Options:
+  --dry-run                  Print the matrix without submitting jobs
+  --smoke                    Submit one tiny update for seed 1409 (14 jobs)
+  --method NAME              Restrict to one of the seven method names
+  --seed SEED                Restrict to one configured seed
+  --controller osc|jnt       Restrict to one controller
+  --run-id ID                Campaign identifier shared by all submitted jobs
+  --gres RESOURCE            Slurm GPU request
+  --wandb-mode MODE          online, offline, or disabled
+  --wandb-project PROJECT    W&B project name (not an API key)
+  --wandb-entity ENTITY      W&B entity/team name
+  --help                     Show this help
+EOF
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --dry-run)
+            DRY_RUN=true
+            shift
+            ;;
+        --smoke)
+            SMOKE=true
+            shift
+            ;;
+        --method)
+            FILTER_METHOD="${2:?--method requires a value}"
+            shift 2
+            ;;
+        --method=*)
+            FILTER_METHOD="${1#*=}"
+            shift
+            ;;
+        --seed)
+            FILTER_SEED="${2:?--seed requires a value}"
+            shift 2
+            ;;
+        --seed=*)
+            FILTER_SEED="${1#*=}"
+            shift
+            ;;
+        --controller)
+            FILTER_CONTROLLER="${2:?--controller requires a value}"
+            shift 2
+            ;;
+        --controller=*)
+            FILTER_CONTROLLER="${1#*=}"
+            shift
+            ;;
+        --run-id)
+            RUN_ID="${2:?--run-id requires a value}"
+            shift 2
+            ;;
+        --run-id=*)
+            RUN_ID="${1#*=}"
+            shift
+            ;;
+        --gres)
+            GRES="${2:?--gres requires a value}"
+            shift 2
+            ;;
+        --gres=*)
+            GRES="${1#*=}"
+            shift
+            ;;
+        --wandb-mode)
+            WANDB_MODE_REQUEST="${2:?--wandb-mode requires a value}"
+            shift 2
+            ;;
+        --wandb-mode=*)
+            WANDB_MODE_REQUEST="${1#*=}"
+            shift
+            ;;
+        --wandb-project)
+            WANDB_PROJECT_REQUEST="${2:?--wandb-project requires a value}"
+            shift 2
+            ;;
+        --wandb-project=*)
+            WANDB_PROJECT_REQUEST="${1#*=}"
+            shift
+            ;;
+        --wandb-entity)
+            WANDB_ENTITY_REQUEST="${2:?--wandb-entity requires a value}"
+            shift 2
+            ;;
+        --wandb-entity=*)
+            WANDB_ENTITY_REQUEST="${1#*=}"
+            shift
+            ;;
+        --help|-h)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "Unknown argument: $1" >&2
+            usage >&2
+            exit 1
+            ;;
     esac
 done
 
-# ── Configuration ──
-SEEDS=(1409 2008 3296)
-CONFIG_DIR="configs/cluster"
-SUBMIT_SCRIPT="scripts/cluster/submit_job.sh"
+SEEDS=(1409 2008 3296 4177 5281 7331)
+CONTROLLERS=(osc jnt)
+METHODS=(
+    manimorph
+    manimorph_all_nodes
+    modumorph
+    metamorph
+    pure_gnn
+    manimorph_gnn
+    manimorph_gcn
+)
 
-# Method configs and display names
-declare -A METHODS=(
-    ["manimorph"]="ManiMorph"
-    ["manimorph_gnn"]="ManiMorph-GNN"
-    ["manimorph_gcn"]="ManiMorph-GCN"
-    ["pure_gnn"]="PureGNN"
-    ["metamorph"]="MetaMorph"
+declare -A DISPLAY_NAMES=(
+    ["manimorph"]="ManiMorphAvg"
+    ["manimorph_all_nodes"]="ManiMorphAllNodes"
     ["modumorph"]="ModuMorph"
-    ["manimorph_no_binobs"]="ManiMorph-NoBinObs"
+    ["metamorph"]="MetaMorph"
+    ["pure_gnn"]="PureGNN"
+    ["manimorph_gnn"]="ManiMorphGNN"
+    ["manimorph_gcn"]="ManiMorphGCN"
 )
 
-# SLURM time limits per method (some may need more/less)
-declare -A TIME_LIMITS=(
-    ["manimorph"]="4-00:00:00"
-    ["manimorph_gnn"]="4-00:00:00"
-    ["manimorph_gcn"]="4-00:00:00"
-    ["pure_gnn"]="3-12:00:00"
-    ["metamorph"]="3-12:00:00"
-    ["modumorph"]="4-00:00:00"
-    ["manimorph_no_binobs"]="4-00:00:00"
-)
+contains() {
+    local needle=$1
+    shift
+    local value
+    for value in "$@"; do
+        if [ "$value" = "$needle" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
 
-mkdir -p logs
-
-echo "============================================================"
-echo "ManiMorph Cluster Experiment Launcher"
-echo "============================================================"
-echo ""
-echo "Methods: ${!METHODS[@]}"
-echo "Seeds:   ${SEEDS[@]}"
-echo "Total:   $((${#METHODS[@]} * ${#SEEDS[@]})) jobs"
-echo ""
-
-if [ "$DRY_RUN" = true ]; then
-    echo "*** DRY RUN — no jobs will be submitted ***"
-    echo ""
+if [ -n "$FILTER_METHOD" ] && ! contains "$FILTER_METHOD" "${METHODS[@]}"; then
+    echo "Unknown method: $FILTER_METHOD" >&2
+    exit 1
+fi
+if [ -n "$FILTER_SEED" ] && ! contains "$FILTER_SEED" "${SEEDS[@]}"; then
+    echo "Unknown seed: $FILTER_SEED" >&2
+    exit 1
+fi
+if [ -n "$FILTER_CONTROLLER" ] && ! contains "$FILTER_CONTROLLER" "${CONTROLLERS[@]}"; then
+    echo "Controller must be osc or jnt, got: $FILTER_CONTROLLER" >&2
+    exit 1
+fi
+case "$WANDB_MODE_REQUEST" in
+    online|offline|disabled) ;;
+    *)
+        echo "W&B mode must be online, offline, or disabled" >&2
+        exit 1
+        ;;
+esac
+if ! [[ "$NICE_STEP" =~ ^[0-9]+$ ]]; then
+    echo "NICE_STEP_OVERRIDE must be a non-negative integer" >&2
+    exit 1
 fi
 
-JOB_COUNT=0
-SUBMITTED_JOBS=()
-
-for method in "${!METHODS[@]}"; do
-    # Filter if requested
-    if [ -n "$FILTER_METHOD" ] && [ "$method" != "$FILTER_METHOD" ]; then
-        continue
+GIT_COMMIT=$(git rev-parse HEAD)
+GIT_SHORT=$(git rev-parse --short=10 HEAD)
+GIT_BRANCH=$(git branch --show-current)
+if [ -z "$RUN_ID" ]; then
+    PREFIX=full
+    if [ "$SMOKE" = true ]; then
+        PREFIX=smoke
     fi
+    RUN_ID="${PREFIX}_$(date -u +%Y%m%dT%H%M%SZ)_${GIT_SHORT}"
+fi
+if ! [[ "$RUN_ID" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    echo "Run ID may contain only letters, numbers, dot, underscore, and hyphen" >&2
+    exit 1
+fi
 
-    display_name="${METHODS[$method]}"
-    config="${CONFIG_DIR}/${method}.yaml"
-    time_limit="${TIME_LIMITS[$method]}"
+CONFIG_DIR="configs/cluster"
+SUBMIT_SCRIPT="scripts/cluster/submit_job.sh"
+if [ ! -x "$SUBMIT_SCRIPT" ]; then
+    echo "Submit script missing or not executable: $SUBMIT_SCRIPT" >&2
+    exit 1
+fi
 
-    if [ ! -f "$config" ]; then
-        echo "[SKIP] Config not found: $config"
-        continue
-    fi
-
-    for seed in "${SEEDS[@]}"; do
-        job_name="${display_name}_s${seed}"
-        out_dir="./output/CLUSTER_${display_name}_s${seed}"
-
-        echo -n "  $job_name ($config, seed=$seed, time=$time_limit) ... "
-
-        if [ "$DRY_RUN" = true ]; then
-            echo "DRY RUN"
-        else
-            JOB_ID=$(sbatch \
-                --job-name="$job_name" \
-                --time="$time_limit" \
-                --parsable \
-                "$SUBMIT_SCRIPT" "$config" "$seed")
-            echo "SUBMITTED (job $JOB_ID)"
-            SUBMITTED_JOBS+=("$JOB_ID:$job_name")
+for method in "${METHODS[@]}"; do
+    for controller in "${CONTROLLERS[@]}"; do
+        suffix=""
+        if [ "$controller" = "jnt" ]; then
+            suffix="_jnt"
         fi
-
-        JOB_COUNT=$((JOB_COUNT + 1))
+        config="${CONFIG_DIR}/${method}${suffix}.yaml"
+        if [ ! -f "$config" ]; then
+            echo "Required config missing: $config" >&2
+            exit 1
+        fi
     done
 done
 
-echo ""
-echo "============================================================"
-echo "Submitted $JOB_COUNT jobs"
-echo "============================================================"
+if [ "$DRY_RUN" = false ]; then
+    if ! git diff --quiet || ! git diff --cached --quiet; then
+        echo "Refusing to submit from a dirty tracked worktree. Commit the exact experiment tree first." >&2
+        exit 1
+    fi
+    if [ -z "${SCRATCH:-}" ]; then
+        echo "SCRATCH is not set; run this command from the cluster login node" >&2
+        exit 1
+    fi
+    VENV_DIR="${MANIMORPH_VENV:-$SCRATCH/venvs/manimorph-icra27-py311}"
+    if [ ! -f "$VENV_DIR/.manimorph-ready" ] || [ ! -x "$VENV_DIR/bin/python" ]; then
+        echo "Verified environment not found: $VENV_DIR" >&2
+        echo "Run scripts/cluster/setup_env.sh before submitting jobs." >&2
+        exit 1
+    fi
+    "$VENV_DIR/bin/python" tools/validate_cluster_matrix.py
+    "$VENV_DIR/bin/python" - <<'PY'
+from importlib.metadata import version
 
-if [ "$DRY_RUN" = false ] && [ ${#SUBMITTED_JOBS[@]} -gt 0 ]; then
-    echo ""
-    echo "Monitor with:"
-    echo "  squeue -u \$USER"
-    echo "  watch -n 30 'squeue -u \$USER'"
-    echo ""
-    echo "Cancel all:"
-    echo "  scancel -u \$USER"
-    echo ""
-    echo "Job IDs:"
-    for entry in "${SUBMITTED_JOBS[@]}"; do
-        echo "  $entry"
+if version("wandb") != "0.22.3":
+    raise RuntimeError(f"Expected wandb 0.22.3, found {version('wandb')}")
+print("Cluster Python environment verified")
+PY
+    if [ "$WANDB_MODE_REQUEST" = "online" ]; then
+        "$VENV_DIR/bin/python" - <<'PY'
+import wandb
+
+if not wandb.login(verify=True, timeout=30):
+    raise RuntimeError("W&B authentication failed")
+print("W&B authentication verified before submission")
+PY
+    fi
+    if ! command -v sbatch >/dev/null 2>&1; then
+        echo "sbatch is unavailable; run this command on a Slurm login node" >&2
+        exit 1
+    fi
+fi
+
+mkdir -p logs/submissions
+MANIFEST="logs/submissions/${RUN_ID}.tsv"
+
+echo "ManiMorph ICRA27 benchmark"
+echo "Run ID:         $RUN_ID"
+echo "Git:            $GIT_BRANCH @ $GIT_COMMIT"
+echo "Method filter:  ${FILTER_METHOD:-all}"
+echo "Seed filter:    ${FILTER_SEED:-all}"
+echo "Controller:     ${FILTER_CONTROLLER:-osc then jnt}"
+echo "W&B:            $WANDB_ENTITY_REQUEST/$WANDB_PROJECT_REQUEST ($WANDB_MODE_REQUEST)"
+echo "GPU request:    $GRES"
+echo "Smoke:          $SMOKE"
+echo "Dry run:        $DRY_RUN"
+
+JOB_COUNT=0
+BATCH_INDEX=0
+SUBMITTED_JOBS=()
+
+if [ "$DRY_RUN" = false ]; then
+    printf 'job_id\trun_id\tbatch\tseed\tcontroller\tmethod\tconfig\tnice\n' > "$MANIFEST"
+fi
+
+for seed in "${SEEDS[@]}"; do
+    if [ -n "$FILTER_SEED" ] && [ "$seed" != "$FILTER_SEED" ]; then
+        continue
+    fi
+    if [ "$SMOKE" = true ] && [ -z "$FILTER_SEED" ] && [ "$seed" != "${SEEDS[0]}" ]; then
+        continue
+    fi
+
+    for controller in "${CONTROLLERS[@]}"; do
+        if [ -n "$FILTER_CONTROLLER" ] && [ "$controller" != "$FILTER_CONTROLLER" ]; then
+            continue
+        fi
+
+        nice_value=$((BATCH_INDEX * NICE_STEP))
+        echo "Batch $BATCH_INDEX: seed=$seed controller=$controller nice=$nice_value"
+
+        for method in "${METHODS[@]}"; do
+            if [ -n "$FILTER_METHOD" ] && [ "$method" != "$FILTER_METHOD" ]; then
+                continue
+            fi
+
+            suffix=""
+            controller_label="OSC"
+            if [ "$controller" = "jnt" ]; then
+                suffix="_jnt"
+                controller_label="JNT"
+            fi
+            config="${CONFIG_DIR}/${method}${suffix}.yaml"
+            job_name="icra27-${DISPLAY_NAMES[$method]}-${controller_label}-s${seed}"
+            time_limit="4-00:00:00"
+            smoke_value=0
+            if [ "$SMOKE" = true ]; then
+                time_limit="00:30:00"
+                smoke_value=1
+            fi
+
+            printf '  %-44s %s\n' "$job_name" "$config"
+            if [ "$DRY_RUN" = true ]; then
+                JOB_COUNT=$((JOB_COUNT + 1))
+                continue
+            fi
+
+            if ! JOB_ID=$(sbatch \
+                --job-name="$job_name" \
+                --time="$time_limit" \
+                --gres="$GRES" \
+                --nice="$nice_value" \
+                --export=ALL,WANDB_MODE_OVERRIDE="$WANDB_MODE_REQUEST",WANDB_PROJECT_OVERRIDE="$WANDB_PROJECT_REQUEST",WANDB_ENTITY_OVERRIDE="$WANDB_ENTITY_REQUEST",MANIMORPH_CAMPAIGN="$RUN_ID",MANIMORPH_METHOD="$method",MANIMORPH_CONTROLLER="$controller",MANIMORPH_SMOKE="$smoke_value",EXPECTED_GIT_COMMIT="$GIT_COMMIT",EXPECTED_GIT_BRANCH="$GIT_BRANCH" \
+                --parsable \
+                "$SUBMIT_SCRIPT" "$config" "$seed" "$controller" "$RUN_ID"); then
+                echo "Submission failed for $job_name" >&2
+                exit 1
+            fi
+            if ! [[ "$JOB_ID" =~ ^[0-9]+([;].*)?$ ]]; then
+                echo "Unexpected sbatch response for $job_name: $JOB_ID" >&2
+                exit 1
+            fi
+
+            SUBMITTED_JOBS+=("$JOB_ID:$job_name")
+            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+                "$JOB_ID" "$RUN_ID" "$BATCH_INDEX" "$seed" "$controller" "$method" "$config" "$nice_value" >> "$MANIFEST"
+            JOB_COUNT=$((JOB_COUNT + 1))
+        done
+
+        BATCH_INDEX=$((BATCH_INDEX + 1))
     done
+done
+
+echo "Jobs in matrix: $JOB_COUNT"
+if [ "$DRY_RUN" = true ]; then
+    echo "No jobs submitted."
+else
+    echo "Submission manifest: $MANIFEST"
+    echo "Monitor: squeue -u $USER"
+    echo "W&B: https://wandb.ai/$WANDB_ENTITY_REQUEST/$WANDB_PROJECT_REQUEST"
 fi

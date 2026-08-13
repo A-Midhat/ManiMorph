@@ -1,33 +1,29 @@
 ENV_NAME: "Robosuite-v0"
 
 # CLUSTER: PureGNN (GAT only, no FiLM, no ObjNode + FiLM avg_nodes + Object-as-Node + SWAT)
-# 4 robots x 4 tasks = 16 combos (4 robots x 4 tasks), 60M steps
-# Hold out Panda for zero-shot generalization test
+# CLUSTER TRAIN: 5 robots x 3 tasks = 15 combos; tasks=Door/Wipe/Lift; Sawyer is held out.
 
 ROBOSUITE:
   TASK_TYPE: "MR"
   TRAINING_MORPHOLOGIES: [
-    "Jaco", "IIWA", "Kinova3", "Panda",
-    "Jaco", "IIWA", "Kinova3", "Panda",
-    "Jaco", "IIWA", "Kinova3", "Panda",
-    "Jaco", "IIWA", "Kinova3", "Panda"
+    "Panda", "UR5e", "Kinova3", "IIWA", "Jaco",
+    "Panda", "UR5e", "Kinova3", "IIWA", "Jaco",
+    "Panda", "UR5e", "Kinova3", "IIWA", "Jaco"
   ]
   ENV_NAMES: [
-    "Door", "Door", "Door", "Door",
-    "Lift", "Lift", "Lift", "Lift",
-    "PickPlaceCan", "PickPlaceCan", "PickPlaceCan", "PickPlaceCan",
-    "Wipe", "Wipe", "Wipe", "Wipe"
+    "Door", "Door", "Door", "Door", "Door",
+    "Wipe", "Wipe", "Wipe", "Wipe", "Wipe",
+    "Lift", "Lift", "Lift", "Lift", "Lift"
   ]
   CONTROLLERS: [
-    "OSC_POSE", "OSC_POSE", "OSC_POSE", "OSC_POSE",
-    "OSC_POSE", "OSC_POSE", "OSC_POSE", "OSC_POSE",
-    "OSC_POSE", "OSC_POSE", "OSC_POSE", "OSC_POSE",
-    "OSC_POSE", "OSC_POSE", "OSC_POSE", "OSC_POSE"
+    "OSC_POSE", "OSC_POSE", "OSC_POSE", "OSC_POSE", "OSC_POSE",
+    "OSC_POSE", "OSC_POSE", "OSC_POSE", "OSC_POSE", "OSC_POSE",
+    "OSC_POSE", "OSC_POSE", "OSC_POSE", "OSC_POSE", "OSC_POSE"
   ]
   GRIPPER_TYPES: [null]
   MAX_OBJECT_STATE_DIM: 50
 
-  PICKPLACE_OBS_TARGET: True
+  PICKPLACE_OBS_TARGET: False
   PICKPLACE_REWARD_SHAPING: False
 
   ENV_ARGS:
@@ -102,7 +98,7 @@ CHECKPOINT_PERIOD: 100
 
 LOGGING:
   USE_WANDB: True
-  PROJECT: "MR-MT_CLUSTER"
+  PROJECT: "ICRA27-ManiMorph-5R3T"
   ENTITY: "alimidhat62-org"
 
-OUT_DIR: "./output/CLUSTER_PureGNN_s1409"
+OUT_DIR: "./output/TRAIN_PureGNN_OSC_5R3T_s1409"

@@ -8,6 +8,10 @@ eval/*
 .venv
 venv
 cl*
+!configs/cluster/
+!configs/cluster/*.yaml
+!scripts/cluster/
+!scripts/cluster/*.sh
 .pytest_cache
 videos/*
 wandb/*

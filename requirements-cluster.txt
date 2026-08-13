@@ -1,0 +1,13 @@
+# Runtime environment used by scripts/cluster/setup_env.sh.
+gym==0.17.1
+lxml==5.3.2
+mujoco==3.3.1
+numpy==1.26.4
+pynput==1.8.1
+PyYAML==6.0.2
+python-xlib==0.33
+robosuite==1.4.1
+scipy==1.15.2
+tensorboard==2.19.0
+torch==2.2.0
+wandb==0.22.3

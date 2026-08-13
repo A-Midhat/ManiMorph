@@ -1,0 +1,95 @@
+ENV_NAME: "Robosuite-v0"
+
+# CLUSTER: ManiMorph AllNodes ablation (Transformer + FiLM all_nodes + Object-as-Node + SWAT)
+# CLUSTER TRAIN: 5 robots x 3 tasks = 15 combos; Sawyer is held out for later evaluation.
+
+ROBOSUITE:
+  TASK_TYPE: "MR"
+  TRAINING_MORPHOLOGIES: [
+    "Panda", "UR5e", "Kinova3", "IIWA", "Jaco",
+    "Panda", "UR5e", "Kinova3", "IIWA", "Jaco",
+    "Panda", "UR5e", "Kinova3", "IIWA", "Jaco"
+  ]
+  ENV_NAMES: [
+    "Door", "Door", "Door", "Door", "Door",
+    "Wipe", "Wipe", "Wipe", "Wipe", "Wipe",
+    "Lift", "Lift", "Lift", "Lift", "Lift"
+  ]
+  CONTROLLERS: [
+    "OSC_POSE", "OSC_POSE", "OSC_POSE", "OSC_POSE", "OSC_POSE",
+    "OSC_POSE", "OSC_POSE", "OSC_POSE", "OSC_POSE", "OSC_POSE",
+    "OSC_POSE", "OSC_POSE", "OSC_POSE", "OSC_POSE", "OSC_POSE"
+  ]
+  GRIPPER_TYPES: [null]
+  MAX_OBJECT_STATE_DIM: 50
+
+  PICKPLACE_OBS_TARGET: False
+  PICKPLACE_REWARD_SHAPING: False
+
+  ENV_ARGS:
+    has_renderer: False
+    ignore_done: False
+    has_offscreen_renderer: False
+    use_camera_obs: False
+    control_freq: 20
+    horizon: 500
+    reward_shaping: True
+    reward_scale: 1.0
+
+ENV:
+  KEYS_TO_KEEP: ["object-state", "proprioceptive", "obs_padding_mask", "act_padding_mask", "edges", "context", "SWAT_RE", "traversals"]
+  TASK_SAMPLING: "uniform_random_strategy"
+
+MODEL:
+  TYPE: "transformer"
+  OBS_TYPES: ["proprioceptive", "obs_padding_mask", "act_padding_mask", "edges", "context", "SWAT_RE", "traversals"]
+  OBS_TO_NORM: []
+
+  ADD_OBJECT_NODE: True
+  OBJECT_POSE_IN_CONTEXT: True
+  TASK_EMBED_DIM: 64
+  TASK_LATE_FUSION: False
+
+  MAX_LIMBS: 11
+  MAX_JOINTS: 10
+  ACTION_STD_FIXED: False
+
+  TRANSFORMER:
+    NLAYERS: 5
+    NHEAD: 2
+    DIM_FEEDFORWARD: 1024
+    DECODER_OUT_DIM: 6
+    DROPOUT: 0.0
+    EXT_MIX: "late"
+    POS_EMBEDDING: "none"
+    SWAT_PE_MODE: "chain"
+
+    HYPERNET: True
+    FIX_ATTENTION: True
+    USE_SWAT_PE: True
+    USE_SWAT_RE: True
+    HN_EMBED: True
+    HN_DECODER: True
+    USE_HN_TASK: True
+    FILM_CONTEXT_MODE: "all_nodes"
+
+PPO:
+  MAX_STATE_ACTION_PAIRS: 6e7
+  NUM_ENVS: 32
+  TIMESTEPS: 2560
+  BATCH_SIZE: 5120
+  KL_TARGET_COEF: 9.0
+  ENTROPY_COEF: 0.01
+  BASE_LR: 0.0003
+
+RNG_SEED: 1409
+DEVICE: "cuda:0"
+LOG_PERIOD: 10
+CHECKPOINT_PERIOD: 100
+
+LOGGING:
+  USE_WANDB: True
+  PROJECT: "ICRA27-ManiMorph-5R3T"
+  ENTITY: "alimidhat62-org"
+
+OUT_DIR: "./output/TRAIN_ManiMorph-AllNodes_OSC_5R3T_s1409"

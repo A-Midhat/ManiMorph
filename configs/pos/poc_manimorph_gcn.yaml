@@ -2,26 +2,29 @@ ENV_NAME: "Robosuite-v0"
 
 # POC: ManiMorph-GCN (GCN + FiLM avg_nodes + Object-as-Node)
 # Same as ManiMorph-GNN but with GCN (equal-weight neighbors) instead of GAT (attention-weighted)
-# 3 robots x 3 tasks = 9 combos, 10M steps, OSC_POSE
+# POC: 5 robots x 3 tasks = 15 combos; robots=Panda/UR5e/Kinova3/IIWA/Jaco; tasks=Door/Wipe/Lift
 
 ROBOSUITE:
   TASK_TYPE: "MR"
-  TRAINING_MORPHOLOGIES: ["Jaco", "IIWA", "Kinova3", "Jaco", "IIWA", "Kinova3", "Jaco", "IIWA", "Kinova3"]
-  ENV_NAMES: [
-    "Door", "Door", "Door",
-    "Lift", "Lift", "Lift",
-    "PickPlaceCan", "PickPlaceCan", "PickPlaceCan"
+  TRAINING_MORPHOLOGIES: [
+    "Panda", "UR5e", "Kinova3", "IIWA", "Jaco",
+    "Panda", "UR5e", "Kinova3", "IIWA", "Jaco",
+    "Panda", "UR5e", "Kinova3", "IIWA", "Jaco"
   ]
-
+  ENV_NAMES: [
+    "Door", "Door", "Door", "Door", "Door",
+    "Wipe", "Wipe", "Wipe", "Wipe", "Wipe",
+    "Lift", "Lift", "Lift", "Lift", "Lift"
+  ]
   CONTROLLERS: [
-    "OSC_POSE", "OSC_POSE", "OSC_POSE",
-    "OSC_POSE", "OSC_POSE", "OSC_POSE",
-    "OSC_POSE", "OSC_POSE", "OSC_POSE"
+    "OSC_POSE", "OSC_POSE", "OSC_POSE", "OSC_POSE", "OSC_POSE",
+    "OSC_POSE", "OSC_POSE", "OSC_POSE", "OSC_POSE", "OSC_POSE",
+    "OSC_POSE", "OSC_POSE", "OSC_POSE", "OSC_POSE", "OSC_POSE"
   ]
   GRIPPER_TYPES: [null]
   MAX_OBJECT_STATE_DIM: 50
 
-  PICKPLACE_OBS_TARGET: True
+  PICKPLACE_OBS_TARGET: False
   PICKPLACE_REWARD_SHAPING: False
 
   ENV_ARGS:
@@ -88,14 +91,14 @@ PPO:
   ENTROPY_COEF: 0.01
   BASE_LR: 0.0003
 
-RNG_SEED: 42
+RNG_SEED: 1409
 DEVICE: "cuda:0"
 LOG_PERIOD: 10
 CHECKPOINT_PERIOD: 50
 
 LOGGING:
   USE_WANDB: True
-  PROJECT: "MR-MT_POC"
+  PROJECT: "MR-MT_5R3T_POC"
   ENTITY: "alimidhat62-org"
 
-OUT_DIR: "./output/POC_ManiMorph-GCN_3x3_s42"
+OUT_DIR: "./output/POC_ManiMorph-GCN_OSC_5R3T_s1409"

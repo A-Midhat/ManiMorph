@@ -25,6 +25,34 @@ from .inherit_weight import restore_from_checkpoint
 from .model import ActorCritic
 from .model import Agent
 
+
+def _init_wandb():
+    """Initialize a run with metadata supplied by the cluster launcher."""
+    metadata = {
+        "method": os.environ.get("MANIMORPH_METHOD"),
+        "controller": os.environ.get("MANIMORPH_CONTROLLER"),
+        "campaign": os.environ.get("MANIMORPH_CAMPAIGN"),
+        "git_commit": os.environ.get("MANIMORPH_GIT_COMMIT"),
+        "git_branch": os.environ.get("MANIMORPH_GIT_BRANCH"),
+        "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
+        "seed": cfg.RNG_SEED,
+    }
+    metadata = {key: value for key, value in metadata.items() if value is not None}
+    run_config = dict(cfg)
+    run_config.update(metadata)
+
+    tags = [tag for tag in os.environ.get("WANDB_TAGS", "").split(",") if tag]
+    return wandb.init(
+        entity=cfg.LOGGING.ENTITY,
+        project=cfg.LOGGING.PROJECT,
+        name=os.environ.get("WANDB_NAME") or os.path.basename(cfg.OUT_DIR),
+        group=os.environ.get("WANDB_RUN_GROUP") or None,
+        job_type=os.environ.get("WANDB_JOB_TYPE") or "train",
+        tags=tags or None,
+        config=run_config,
+    )
+
+
 class PPO:
     def __init__(self, print_model=True):
         # Create vectorized envs
@@ -65,13 +93,7 @@ class PPO:
         # ----------------------
         if hasattr(cfg, "LOGGING") and cfg.LOGGING.get("USE_WANDB", False):
             self.logger_backend = "wandb"
-            self.logger = wandb.init(
-                entity=cfg.LOGGING.ENTITY,
-                project=cfg.LOGGING.PROJECT,
-                name=os.path.basename(cfg.OUT_DIR),
-                config=dict(cfg)
-            )
-            wandb.config.update({"seed": cfg.RNG_SEED})
+            self.logger = _init_wandb()
         else:
             self.logger_backend = "tensorboard"
             #from torch.utils import tensorboard
@@ -559,5 +581,3 @@ class PPO:
         task_list = [int(_) for _ in task_list]
         path = os.path.join(cfg.OUT_DIR, "sampling.json")
         fu.save_json(task_list, path)
-
-

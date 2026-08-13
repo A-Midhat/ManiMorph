@@ -2,24 +2,25 @@ ENV_NAME: "Robosuite-v0"
 
 ROBOSUITE:
   TASK_TYPE: "MR"
-  TRAINING_MORPHOLOGIES: ["Sawyer", "Jaco", "IIWA", "Kinova3", "Sawyer", "Jaco", "IIWA", "Kinova3",  "Sawyer", "Jaco", "IIWA", "Kinova3", "Jaco", "IIWA", "Kinova3"]
-  ENV_NAMES: [
-    "Door", "Door", "Door", "Door",
-    "Lift", "Lift", "Lift", "Lift",
-    "PickPlaceCan","PickPlaceCan","PickPlaceCan","PickPlaceCan",
-    "Wipe", "Wipe", "Wipe"
+  TRAINING_MORPHOLOGIES: [
+    "Panda", "UR5e", "Kinova3", "IIWA", "Jaco",
+    "Panda", "UR5e", "Kinova3", "IIWA", "Jaco",
+    "Panda", "UR5e", "Kinova3", "IIWA", "Jaco"
   ]
-
+  ENV_NAMES: [
+    "Door", "Door", "Door", "Door", "Door",
+    "Wipe", "Wipe", "Wipe", "Wipe", "Wipe",
+    "Lift", "Lift", "Lift", "Lift", "Lift"
+  ]
   CONTROLLERS: [
-    "OSC_POSE", "OSC_POSE", "OSC_POSE", "OSC_POSE",
-    "OSC_POSE", "OSC_POSE", "OSC_POSE", "OSC_POSE",
-    "OSC_POSE", "OSC_POSE", "OSC_POSE", "OSC_POSE",
-    "OSC_POSE", "OSC_POSE", "OSC_POSE",
+    "OSC_POSE", "OSC_POSE", "OSC_POSE", "OSC_POSE", "OSC_POSE",
+    "OSC_POSE", "OSC_POSE", "OSC_POSE", "OSC_POSE", "OSC_POSE",
+    "OSC_POSE", "OSC_POSE", "OSC_POSE", "OSC_POSE", "OSC_POSE"
   ]
   GRIPPER_TYPES: [null]
   MAX_OBJECT_STATE_DIM: 50
 
-  PICKPLACE_OBS_TARGET: True
+  PICKPLACE_OBS_TARGET: False
   PICKPLACE_REWARD_SHAPING: False
 
   ENV_ARGS:
@@ -87,7 +88,7 @@ CHECKPOINT_PERIOD: 100
 
 LOGGING:
   USE_WANDB: True
-  PROJECT: "MR-MT_FULL"
+  PROJECT: "MR-MT_5R3T_FULL"
   ENTITY: "alimidhat62-org"
 
-OUT_DIR: "./output/MR-MT_MetaMorph_OSC_1409"
+OUT_DIR: "./output/MR-MT_MetaMorph_OSC_5R3T_s1409"

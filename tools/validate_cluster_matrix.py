@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""Validate the paper experiment matrix before Slurm submission."""
+
+from __future__ import annotations
+
+import copy
+from pathlib import Path
+
+import yaml
+
+
+ROOT = Path(__file__).resolve().parents[1]
+CONFIG_DIR = ROOT / "configs" / "cluster"
+PROJECT = "ICRA27-ManiMorph-5R3T"
+ENTITY = "alimidhat62-org"
+ROBOTS = ["Panda", "UR5e", "Kinova3", "IIWA", "Jaco"]
+TASKS = ["Door", "Wipe", "Lift"]
+METHODS = [
+    "manimorph",
+    "manimorph_all_nodes",
+    "modumorph",
+    "metamorph",
+    "pure_gnn",
+    "manimorph_gnn",
+    "manimorph_gcn",
+]
+CONTROLLERS = {
+    "osc": ("", "OSC_POSE", 6),
+    "jnt": ("_jnt", "JOINT_VELOCITY", 1),
+}
+
+
+def load(path: Path) -> dict:
+    if not path.is_file():
+        raise AssertionError(f"missing config: {path.relative_to(ROOT)}")
+    with path.open(encoding="utf-8") as handle:
+        config = yaml.safe_load(handle)
+    if not isinstance(config, dict):
+        raise AssertionError(f"config is not a mapping: {path.relative_to(ROOT)}")
+    return config
+
+
+def drop_path(config: dict, path: tuple[str, ...]) -> None:
+    parent = config
+    for key in path[:-1]:
+        parent = parent[key]
+    parent.pop(path[-1])
+
+
+def assert_controller_pair(method: str, osc: dict, jnt: dict) -> None:
+    osc_copy = copy.deepcopy(osc)
+    jnt_copy = copy.deepcopy(jnt)
+    for path in (
+        ("ROBOSUITE", "CONTROLLERS"),
+        ("MODEL", "TRANSFORMER", "DECODER_OUT_DIM"),
+        ("OUT_DIR",),
+    ):
+        drop_path(osc_copy, path)
+        drop_path(jnt_copy, path)
+    if osc_copy != jnt_copy:
+        raise AssertionError(f"{method}: OSC/JNT configs differ beyond controller, decoder, and output")
+
+
+def assert_all_nodes_ablation(controller: str, avg: dict, all_nodes: dict) -> None:
+    avg_copy = copy.deepcopy(avg)
+    all_copy = copy.deepcopy(all_nodes)
+    for path in (("MODEL", "TRANSFORMER", "FILM_CONTEXT_MODE"), ("OUT_DIR",)):
+        drop_path(avg_copy, path)
+        drop_path(all_copy, path)
+    if avg_copy != all_copy:
+        raise AssertionError(
+            f"ManiMorph {controller}: avg_nodes/all_nodes differ beyond FiLM context and output"
+        )
+
+
+def validate_config(method: str, controller: str, config: dict) -> None:
+    _, expected_controller, decoder_dim = CONTROLLERS[controller]
+    robot_entries = config["ROBOSUITE"]["TRAINING_MORPHOLOGIES"]
+    task_entries = config["ROBOSUITE"]["ENV_NAMES"]
+    controller_entries = config["ROBOSUITE"]["CONTROLLERS"]
+    expected_pairs = [(robot, task) for task in TASKS for robot in ROBOTS]
+
+    if list(zip(robot_entries, task_entries)) != expected_pairs:
+        raise AssertionError(f"{method}/{controller}: training robot-task grid is not the expected 5R3T split")
+    if "Sawyer" in robot_entries:
+        raise AssertionError(f"{method}/{controller}: Sawyer must remain held out")
+    if controller_entries != [expected_controller] * len(expected_pairs):
+        raise AssertionError(f"{method}/{controller}: mixed or incorrect controllers")
+    if config["MODEL"]["TRANSFORMER"]["DECODER_OUT_DIM"] != decoder_dim:
+        raise AssertionError(f"{method}/{controller}: decoder dimension is incorrect")
+    if config["LOGGING"]["PROJECT"] != PROJECT or config["LOGGING"]["ENTITY"] != ENTITY:
+        raise AssertionError(f"{method}/{controller}: W&B destination is inconsistent")
+    if config["PPO"]["MAX_STATE_ACTION_PAIRS"] != "6e7" and float(
+        config["PPO"]["MAX_STATE_ACTION_PAIRS"]
+    ) != 6e7:
+        raise AssertionError(f"{method}/{controller}: expected 60M state-action pairs")
+
+    expected_context = "all_nodes" if method == "manimorph_all_nodes" else "avg_nodes"
+    actual_context = config["MODEL"]["TRANSFORMER"]["FILM_CONTEXT_MODE"]
+    if actual_context != expected_context:
+        raise AssertionError(
+            f"{method}/{controller}: expected FiLM context {expected_context}, got {actual_context}"
+        )
+
+
+def main() -> None:
+    configs: dict[tuple[str, str], dict] = {}
+    for method in METHODS:
+        for controller, (suffix, _, _) in CONTROLLERS.items():
+            path = CONFIG_DIR / f"{method}{suffix}.yaml"
+            config = load(path)
+            validate_config(method, controller, config)
+            configs[(method, controller)] = config
+
+        assert_controller_pair(method, configs[(method, "osc")], configs[(method, "jnt")])
+
+    for controller in CONTROLLERS:
+        assert_all_nodes_ablation(
+            controller,
+            configs[("manimorph", controller)],
+            configs[("manimorph_all_nodes", controller)],
+        )
+
+    print(f"Validated {len(METHODS) * len(CONTROLLERS)} configs: 7 methods x 2 controllers")
+    print("Training split: 5 robots x 3 tasks; Sawyer held out")
+    print(f"W&B destination: {ENTITY}/{PROJECT}")
+
+
+if __name__ == "__main__":
+    main()

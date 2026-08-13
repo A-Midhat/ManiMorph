@@ -10,42 +10,202 @@
 #SBATCH --mail-user=alimidhat61@gmail.com
 #SBATCH --mail-type=END,FAIL
 
-# Usage: sbatch --job-name=METHOD_sSEED submit_job.sh CONFIG_FILE SEED
+set -eEuo pipefail
 
-CONFIG_FILE=$1
-SEED=$2
+REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+cd "$REPO_ROOT"
 
-if [ -z "$CONFIG_FILE" ] || [ -z "$SEED" ]; then
-    echo "Usage: sbatch submit_job.sh <config.yaml> <seed>"
+CONFIG_FILE=${1:-}
+SEED=${2:-}
+CONTROLLER=${3:-}
+RUN_ID=${4:-${MANIMORPH_CAMPAIGN:-}}
+
+if [ -z "$CONFIG_FILE" ] || [ -z "$SEED" ] || [ -z "$CONTROLLER" ] || [ -z "$RUN_ID" ]; then
+    echo "Usage: sbatch submit_job.sh <config.yaml> <seed> <osc|jnt> <run-id>" >&2
+    exit 1
+fi
+if [ ! -f "$CONFIG_FILE" ]; then
+    echo "Config not found: $CONFIG_FILE" >&2
+    exit 1
+fi
+if ! [[ "$SEED" =~ ^[0-9]+$ ]]; then
+    echo "Seed must be an integer: $SEED" >&2
+    exit 1
+fi
+case "$CONTROLLER" in
+    osc|jnt) ;;
+    *)
+        echo "Controller must be osc or jnt: $CONTROLLER" >&2
+        exit 1
+        ;;
+esac
+if ! [[ "$RUN_ID" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    echo "Unsafe run ID: $RUN_ID" >&2
     exit 1
 fi
 
-METHOD=$(basename "$CONFIG_FILE" .yaml | tr '[:lower:]' '[:upper:]')
+METHOD=${MANIMORPH_METHOD:-$(basename "$CONFIG_FILE" .yaml)}
+METHOD=${METHOD%_jnt}
+EXPECTED_COMMIT=${EXPECTED_GIT_COMMIT:-}
+EXPECTED_BRANCH=${EXPECTED_GIT_BRANCH:-}
+CURRENT_COMMIT=$(git rev-parse HEAD)
+CURRENT_BRANCH=$(git branch --show-current)
+if [ -n "$EXPECTED_COMMIT" ] && [ "$CURRENT_COMMIT" != "$EXPECTED_COMMIT" ]; then
+    echo "Git commit changed after submission: expected $EXPECTED_COMMIT, found $CURRENT_COMMIT" >&2
+    exit 1
+fi
+if [ -n "$EXPECTED_BRANCH" ] && [ "$CURRENT_BRANCH" != "$EXPECTED_BRANCH" ]; then
+    echo "Git branch changed after submission: expected $EXPECTED_BRANCH, found $CURRENT_BRANCH" >&2
+    exit 1
+fi
+if ! git diff --quiet || ! git diff --cached --quiet; then
+    echo "Refusing to train from a dirty tracked worktree" >&2
+    exit 1
+fi
 
-echo "Method: $METHOD | Config: $CONFIG_FILE | Seed: $SEED"
-echo "Node: $(hostname) | GPU: $(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null || echo 'N/A')"
-echo "Start: $(date)"
+: "${SCRATCH:?SCRATCH must be set by the cluster environment}"
+VENV_DIR="${MANIMORPH_VENV:-$SCRATCH/venvs/manimorph-icra27-py311}"
+if [ ! -f "$VENV_DIR/.manimorph-ready" ] || [ ! -x "$VENV_DIR/bin/python" ]; then
+    echo "Verified environment not found: $VENV_DIR" >&2
+    echo "Run scripts/cluster/setup_env.sh before submitting jobs." >&2
+    exit 1
+fi
 
-module load StdEnv/2023 python/3.11 mujoco
+OUTPUT_ROOT=${MANIMORPH_OUTPUT_ROOT:-$SCRATCH/manimorph-runs}
+OUT_DIR="$OUTPUT_ROOT/$RUN_ID/$CONTROLLER/$METHOD/seed_$SEED"
+if [ -e "$OUT_DIR" ]; then
+    echo "Refusing to overwrite existing output: $OUT_DIR" >&2
+    exit 1
+fi
+mkdir -p "$(dirname "$OUT_DIR")" logs
+mkdir "$OUT_DIR"
 
-virtualenv --no-download $SLURM_TMPDIR/env
-source $SLURM_TMPDIR/env/bin/activate
+on_exit() {
+    local rc=$?
+    printf 'exit_code=%s\nfinished_utc=%s\n' "$rc" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$OUT_DIR/exit_status.txt"
+    if [ "$rc" -eq 0 ]; then
+        touch "$OUT_DIR/COMPLETED"
+    else
+        touch "$OUT_DIR/FAILED"
+    fi
+}
+trap on_exit EXIT
 
-pip install --no-index torch torchvision
-pip install --no-index numpy scipy
-pip install -e . --no-deps 2>/dev/null || true
-# pip install robosuite mujoco  # uncomment if needed
+cp "$CONFIG_FILE" "$OUT_DIR/source_config.yaml"
+{
+    echo "run_id=$RUN_ID"
+    echo "method=$METHOD"
+    echo "controller=$CONTROLLER"
+    echo "seed=$SEED"
+    echo "config=$CONFIG_FILE"
+    echo "repo=$REPO_ROOT"
+    echo "branch=$CURRENT_BRANCH"
+    echo "commit=$CURRENT_COMMIT"
+    echo "hostname=$(hostname)"
+    echo "slurm_job_id=${SLURM_JOB_ID:-unknown}"
+    echo "started_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "command=$0 $*"
+} > "$OUT_DIR/provenance.env"
+git status --short --branch > "$OUT_DIR/git_status.txt"
 
-OUT_DIR="./output/CLUSTER_${METHOD}_s${SEED}"
-mkdir -p "$OUT_DIR" logs
+module load StdEnv/2023 python/3.11 gcc opencv mujoco/3.3.0
+source "$VENV_DIR/bin/activate"
 
-python tools/train_ppo.py \
+export MUJOCO_GL=osmesa
+export PYTHONUNBUFFERED=1
+export PROJECT=/project/def-gberseth/ali62
+export WANDB_DIR="$OUT_DIR/wandb"
+export MANIMORPH_METHOD="$METHOD"
+export MANIMORPH_CONTROLLER="$CONTROLLER"
+export MANIMORPH_CAMPAIGN="$RUN_ID"
+export MANIMORPH_GIT_COMMIT="$CURRENT_COMMIT"
+export MANIMORPH_GIT_BRANCH="$CURRENT_BRANCH"
+export WANDB_NAME="${METHOD}-${CONTROLLER}-s${SEED}"
+export WANDB_RUN_GROUP="${RUN_ID}-${METHOD}-${CONTROLLER}"
+
+WANDB_MODE_REQUEST=${WANDB_MODE_OVERRIDE:-online}
+WANDB_PROJECT_REQUEST=${WANDB_PROJECT_OVERRIDE:-ICRA27-ManiMorph-5R3T}
+WANDB_ENTITY_REQUEST=${WANDB_ENTITY_OVERRIDE:-alimidhat62-org}
+SMOKE_MODE=${MANIMORPH_SMOKE:-0}
+export WANDB_PROJECT="$WANDB_PROJECT_REQUEST"
+export WANDB_ENTITY="$WANDB_ENTITY_REQUEST"
+
+EXTRA_OPTS=(
+    LOGGING.PROJECT "$WANDB_PROJECT_REQUEST"
+    LOGGING.ENTITY "$WANDB_ENTITY_REQUEST"
+)
+case "$WANDB_MODE_REQUEST" in
+    disabled)
+        EXTRA_OPTS+=(LOGGING.USE_WANDB False)
+        export WANDB_JOB_TYPE="disabled"
+        ;;
+    offline)
+        export WANDB_MODE=offline
+        export WANDB_JOB_TYPE="train"
+        ;;
+    online)
+        unset WANDB_MODE
+        export WANDB_JOB_TYPE="train"
+        ;;
+    *)
+        echo "Invalid W&B mode: $WANDB_MODE_REQUEST" >&2
+        exit 1
+        ;;
+esac
+
+if [ "$SMOKE_MODE" = "1" ]; then
+    EXTRA_OPTS+=(
+        PPO.NUM_ENVS 2
+        PPO.TIMESTEPS 32
+        PPO.BATCH_SIZE 64
+        PPO.MAX_STATE_ACTION_PAIRS 64.0
+        LOG_PERIOD 1
+        CHECKPOINT_PERIOD 1
+    )
+    export WANDB_JOB_TYPE="smoke"
+    export WANDB_TAGS="smoke,$METHOD,$CONTROLLER"
+else
+    export WANDB_TAGS="full,$METHOD,$CONTROLLER"
+fi
+
+python - <<'PY'
+from importlib.metadata import version
+
+import gym
+import lxml
+import mujoco
+import robosuite
+import torch
+import wandb
+
+if version("wandb") != "0.22.3":
+    raise RuntimeError(f"Expected wandb 0.22.3, found {version('wandb')}")
+if not torch.cuda.is_available():
+    raise RuntimeError("CUDA is unavailable in the Slurm job")
+print(f"torch={torch.__version__} wandb={wandb.__version__} CUDA={torch.cuda.get_device_name(0)}")
+PY
+
+if [ "$WANDB_MODE_REQUEST" = "online" ]; then
+    python - <<'PY'
+import wandb
+
+if not wandb.login(verify=True, timeout=30):
+    raise RuntimeError("W&B authentication failed")
+print("W&B authentication verified")
+PY
+fi
+
+python -m pip freeze > "$OUT_DIR/requirements.freeze.txt"
+nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader > "$OUT_DIR/gpu.txt"
+
+echo "Run: $RUN_ID | method=$METHOD controller=$CONTROLLER seed=$SEED"
+echo "Git: $CURRENT_BRANCH @ $CURRENT_COMMIT"
+echo "Output: $OUT_DIR"
+echo "W&B: $WANDB_ENTITY_REQUEST/$WANDB_PROJECT_REQUEST ($WANDB_MODE_REQUEST)"
+
+python -u tools/train_ppo.py \
     --cfg "$CONFIG_FILE" \
-    RNG_SEED="$SEED" \
-    OUT_DIR="$OUT_DIR" \
-    DEVICE="cuda:0" \
-    LOGGING.USE_WANDB=True \
-    LOGGING.PROJECT="MR-MT_CLUSTER" \
-    LOGGING.ENTITY="alimidhat62-org"
-
-echo "Done: $(date) | Output: $OUT_DIR"
+    RNG_SEED "$SEED" \
+    OUT_DIR "$OUT_DIR" \
+    DEVICE cuda:0 \
+    "${EXTRA_OPTS[@]}"
