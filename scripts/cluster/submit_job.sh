@@ -115,6 +115,7 @@ export MUJOCO_GL=osmesa
 export PYTHONUNBUFFERED=1
 export PROJECT=/project/def-gberseth/ali62
 export WANDB_DIR="$OUT_DIR/wandb"
+export WANDB_INIT_TIMEOUT="${WANDB_INIT_TIMEOUT:-300}"
 export MANIMORPH_METHOD="$METHOD"
 export MANIMORPH_CONTROLLER="$CONTROLLER"
 export MANIMORPH_CAMPAIGN="$RUN_ID"
@@ -190,16 +191,6 @@ if not torch.cuda.is_available():
     raise RuntimeError("CUDA is unavailable in the Slurm job")
 print(f"torch={torch.__version__} wandb={wandb.__version__} CUDA={torch.cuda.get_device_name(0)}")
 PY
-
-if [ "$WANDB_MODE_REQUEST" = "online" ]; then
-    python - <<'PY'
-import wandb
-
-if not wandb.login(verify=True, timeout=30):
-    raise RuntimeError("W&B authentication failed")
-print("W&B authentication verified")
-PY
-fi
 
 python -m pip freeze > "$OUT_DIR/requirements.freeze.txt"
 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader > "$OUT_DIR/gpu.txt"

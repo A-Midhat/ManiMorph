@@ -251,11 +251,18 @@ print("Cluster Python environment verified")
 PY
     if [ "$WANDB_MODE_REQUEST" = "online" ]; then
         "$VENV_DIR/bin/python" - <<'PY'
-import wandb
+from pathlib import Path
+import netrc
 
-if not wandb.login(verify=True, timeout=30):
-    raise RuntimeError("W&B authentication failed")
-print("W&B authentication verified before submission")
+netrc_path = Path.home() / ".netrc"
+if not netrc_path.is_file():
+    raise RuntimeError("W&B credential file is missing: ~/.netrc")
+if netrc_path.stat().st_mode & 0o077:
+    raise RuntimeError("W&B credential file must not be group/world accessible: ~/.netrc")
+auth = netrc.netrc(netrc_path).authenticators("api.wandb.ai")
+if auth is None or not auth[2]:
+    raise RuntimeError("No api.wandb.ai credential found in ~/.netrc")
+print("W&B credential found; wandb.init will verify online access in the job")
 PY
     fi
     if ! command -v sbatch >/dev/null 2>&1; then

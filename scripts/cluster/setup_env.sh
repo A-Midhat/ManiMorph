@@ -18,6 +18,7 @@ if [ -f "$VENV_DIR/.manimorph-ready" ]; then
     echo "Environment already verified: $VENV_DIR"
     exit 0
 fi
+python scripts/cluster/stage_missing_wheels.py --wheelhouse "$WHEELHOUSE"
 if [ -e "$VENV_DIR" ]; then
     if [ ! -x "$VENV_DIR/bin/python" ]; then
         echo "Incomplete path is not a usable virtual environment: $VENV_DIR" >&2
