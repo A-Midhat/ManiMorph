@@ -19,6 +19,7 @@ WANDB_ENTITY_REQUEST="${WANDB_ENTITY_OVERRIDE:-alimidhat62-org}"
 RUN_ID="${RUN_ID_OVERRIDE:-}"
 NICE_STEP="${NICE_STEP_OVERRIDE:-1000}"
 SMOKE_TIME_LIMIT="${SMOKE_TIME_LIMIT_OVERRIDE:-02:00:00}"
+START_SPACING_MINUTES="${START_SPACING_MINUTES_OVERRIDE:-1}"
 
 usage() {
     cat <<'EOF'
@@ -32,6 +33,7 @@ Options:
   --controller osc|jnt       Restrict to one controller
   --run-id ID                Campaign identifier shared by all submitted jobs
   --gres RESOURCE            Slurm GPU request
+  --start-spacing-minutes N  Stagger starts by N minutes from the first job
   --wandb-mode MODE          online, offline, or disabled
   --wandb-project PROJECT    W&B project name (not an API key)
   --wandb-entity ENTITY      W&B entity/team name
@@ -87,6 +89,14 @@ while [ $# -gt 0 ]; do
             ;;
         --gres=*)
             GRES="${1#*=}"
+            shift
+            ;;
+        --start-spacing-minutes)
+            START_SPACING_MINUTES="${2:?--start-spacing-minutes requires a value}"
+            shift 2
+            ;;
+        --start-spacing-minutes=*)
+            START_SPACING_MINUTES="${1#*=}"
             shift
             ;;
         --wandb-mode)
@@ -180,6 +190,10 @@ case "$WANDB_MODE_REQUEST" in
 esac
 if ! [[ "$NICE_STEP" =~ ^[0-9]+$ ]]; then
     echo "NICE_STEP_OVERRIDE must be a non-negative integer" >&2
+    exit 1
+fi
+if ! [[ "$START_SPACING_MINUTES" =~ ^[0-9]+$ ]]; then
+    echo "Start spacing must be a non-negative integer number of minutes" >&2
     exit 1
 fi
 
@@ -282,6 +296,7 @@ echo "Seed filter:    ${FILTER_SEED:-all}"
 echo "Controller:     ${FILTER_CONTROLLER:-osc then jnt}"
 echo "W&B:            $WANDB_ENTITY_REQUEST/$WANDB_PROJECT_REQUEST ($WANDB_MODE_REQUEST)"
 echo "GPU request:    $GRES"
+echo "Start spacing:  $START_SPACING_MINUTES minute(s)"
 echo "Smoke:          $SMOKE"
 if [ "$SMOKE" = true ]; then
     echo "Smoke time:     $SMOKE_TIME_LIMIT"
@@ -291,6 +306,7 @@ echo "Dry run:        $DRY_RUN"
 JOB_COUNT=0
 BATCH_INDEX=0
 SUBMITTED_JOBS=()
+START_ANCHOR_JOB_ID=""
 
 if [ "$DRY_RUN" = false ]; then
     CAMPAIGN_DIR="$SCRATCH/manimorph-runs/$RUN_ID"
@@ -304,7 +320,7 @@ if [ "$DRY_RUN" = false ]; then
         echo "Choose a new --run-id." >&2
         exit 1
     fi
-    printf 'job_id\trun_id\tbatch\tseed\tcontroller\tmethod\tconfig\tgres\tnice\n' > "$MANIFEST"
+    printf 'job_id\trun_id\tbatch\tseed\tcontroller\tmethod\tconfig\tgres\tnice\tstart_dependency\n' > "$MANIFEST"
 fi
 
 for seed in "${SEEDS[@]}"; do
@@ -349,12 +365,21 @@ for seed in "${SEEDS[@]}"; do
                 continue
             fi
 
+            start_dependency="none"
+            dependency_args=()
+            if [ "$START_SPACING_MINUTES" -gt 0 ] && [ -n "$START_ANCHOR_JOB_ID" ]; then
+                start_delay=$((JOB_COUNT * START_SPACING_MINUTES))
+                start_dependency="after:${START_ANCHOR_JOB_ID}+${start_delay}"
+                dependency_args=(--dependency="$start_dependency")
+            fi
+
             if ! JOB_ID=$(sbatch \
                 --job-name="$job_name" \
                 --time="$time_limit" \
                 --gres="$GRES" \
                 --nice="$nice_value" \
-                --export=ALL,MANIMORPH_REPO_ROOT="$REPO_ROOT",MANIMORPH_GRES="$GRES",WANDB_MODE_OVERRIDE="$WANDB_MODE_REQUEST",WANDB_PROJECT_OVERRIDE="$WANDB_PROJECT_REQUEST",WANDB_ENTITY_OVERRIDE="$WANDB_ENTITY_REQUEST",MANIMORPH_CAMPAIGN="$RUN_ID",MANIMORPH_METHOD="$method",MANIMORPH_CONTROLLER="$controller",MANIMORPH_SMOKE="$smoke_value",EXPECTED_GIT_COMMIT="$GIT_COMMIT",EXPECTED_GIT_BRANCH="$GIT_BRANCH" \
+                "${dependency_args[@]}" \
+                --export=ALL,MANIMORPH_REPO_ROOT="$REPO_ROOT",MANIMORPH_GRES="$GRES",MANIMORPH_START_DEPENDENCY="$start_dependency",WANDB_MODE_OVERRIDE="$WANDB_MODE_REQUEST",WANDB_PROJECT_OVERRIDE="$WANDB_PROJECT_REQUEST",WANDB_ENTITY_OVERRIDE="$WANDB_ENTITY_REQUEST",MANIMORPH_CAMPAIGN="$RUN_ID",MANIMORPH_METHOD="$method",MANIMORPH_CONTROLLER="$controller",MANIMORPH_SMOKE="$smoke_value",EXPECTED_GIT_COMMIT="$GIT_COMMIT",EXPECTED_GIT_BRANCH="$GIT_BRANCH" \
                 --parsable \
                 "$SUBMIT_SCRIPT" "$config" "$seed" "$controller" "$RUN_ID"); then
                 echo "Submission failed for $job_name" >&2
@@ -364,10 +389,14 @@ for seed in "${SEEDS[@]}"; do
                 echo "Unexpected sbatch response for $job_name: $JOB_ID" >&2
                 exit 1
             fi
+            JOB_ID=${JOB_ID%%;*}
 
             SUBMITTED_JOBS+=("$JOB_ID:$job_name")
-            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-                "$JOB_ID" "$RUN_ID" "$BATCH_INDEX" "$seed" "$controller" "$method" "$config" "$GRES" "$nice_value" >> "$MANIFEST"
+            if [ -z "$START_ANCHOR_JOB_ID" ]; then
+                START_ANCHOR_JOB_ID="$JOB_ID"
+            fi
+            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+                "$JOB_ID" "$RUN_ID" "$BATCH_INDEX" "$seed" "$controller" "$method" "$config" "$GRES" "$nice_value" "$start_dependency" >> "$MANIFEST"
             JOB_COUNT=$((JOB_COUNT + 1))
         done
 
