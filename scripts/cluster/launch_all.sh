@@ -293,6 +293,17 @@ BATCH_INDEX=0
 SUBMITTED_JOBS=()
 
 if [ "$DRY_RUN" = false ]; then
+    CAMPAIGN_DIR="$SCRATCH/manimorph-runs/$RUN_ID"
+    if [ -e "$MANIFEST" ]; then
+        echo "Refusing to overwrite existing submission manifest: $MANIFEST" >&2
+        echo "Choose a new --run-id." >&2
+        exit 1
+    fi
+    if [ -e "$CAMPAIGN_DIR" ]; then
+        echo "Refusing to reuse existing campaign output: $CAMPAIGN_DIR" >&2
+        echo "Choose a new --run-id." >&2
+        exit 1
+    fi
     printf 'job_id\trun_id\tbatch\tseed\tcontroller\tmethod\tconfig\tgres\tnice\n' > "$MANIFEST"
 fi
 
