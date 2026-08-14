@@ -4,7 +4,7 @@
 
 set -euo pipefail
 
-REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 cd "$REPO_ROOT"
 
 DRY_RUN=false
@@ -343,7 +343,7 @@ for seed in "${SEEDS[@]}"; do
                 --time="$time_limit" \
                 --gres="$GRES" \
                 --nice="$nice_value" \
-                --export=ALL,WANDB_MODE_OVERRIDE="$WANDB_MODE_REQUEST",WANDB_PROJECT_OVERRIDE="$WANDB_PROJECT_REQUEST",WANDB_ENTITY_OVERRIDE="$WANDB_ENTITY_REQUEST",MANIMORPH_CAMPAIGN="$RUN_ID",MANIMORPH_METHOD="$method",MANIMORPH_CONTROLLER="$controller",MANIMORPH_SMOKE="$smoke_value",EXPECTED_GIT_COMMIT="$GIT_COMMIT",EXPECTED_GIT_BRANCH="$GIT_BRANCH" \
+                --export=ALL,MANIMORPH_REPO_ROOT="$REPO_ROOT",WANDB_MODE_OVERRIDE="$WANDB_MODE_REQUEST",WANDB_PROJECT_OVERRIDE="$WANDB_PROJECT_REQUEST",WANDB_ENTITY_OVERRIDE="$WANDB_ENTITY_REQUEST",MANIMORPH_CAMPAIGN="$RUN_ID",MANIMORPH_METHOD="$method",MANIMORPH_CONTROLLER="$controller",MANIMORPH_SMOKE="$smoke_value",EXPECTED_GIT_COMMIT="$GIT_COMMIT",EXPECTED_GIT_BRANCH="$GIT_BRANCH" \
                 --parsable \
                 "$SUBMIT_SCRIPT" "$config" "$seed" "$controller" "$RUN_ID"); then
                 echo "Submission failed for $job_name" >&2

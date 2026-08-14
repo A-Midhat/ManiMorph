@@ -12,7 +12,12 @@
 
 set -eEuo pipefail
 
-REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+REPO_ROOT=${MANIMORPH_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)}
+if [ ! -d "$REPO_ROOT/.git" ]; then
+    echo "ManiMorph repository not found: $REPO_ROOT" >&2
+    echo "Submit through scripts/cluster/launch_all.sh so MANIMORPH_REPO_ROOT is exported." >&2
+    exit 1
+fi
 cd "$REPO_ROOT"
 
 CONFIG_FILE=${1:-}
