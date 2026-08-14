@@ -517,9 +517,6 @@ class PPO:
             wandb.config.update(hparams_to_save) if self.logger_backend == "wandb" else None
             self.log_metric({"final_reward": final_env_reward}, self.env_steps_done(cfg.PPO.MAX_ITERS - 1))
 
-        if self.logger_backend == "wandb":
-            wandb.finish()
-
     def save_video(self, save_dir, xml=None):
         env = make_vec_envs(training=False, norm_rew=False, save_video=True, xml_file=xml)
         set_ob_rms(env, get_ob_rms(self.envs))

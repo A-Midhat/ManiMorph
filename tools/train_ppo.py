@@ -279,21 +279,32 @@ def ppo_train():
     torch.set_num_threads(1)
     # PPOTrainer = PPO()
         
-    # Explanation: Conditional instantiation of PPO or SPO trainer based on config.
-    if cfg.PPO.USE_SPO:
-        print("Using SPO for training")
-        PPOTrainer = SPO()
-    else:
-        print("Using PPO for training")
-        PPOTrainer = PPO()
+    trainer = None
+    training_succeeded = False
+    try:
+        if cfg.PPO.USE_SPO:
+            print("Using SPO for training")
+            trainer = SPO()
+        else:
+            print("Using PPO for training")
+            trainer = PPO()
 
-    PPOTrainer.train()
-    hparams = get_hparams()
-    PPOTrainer.save_rewards(hparams=hparams)
-    PPOTrainer.save_model(-1)
-    # if not using wandb 
-    if PPOTrainer.logger_backend == "tensorboard":
-        cleanup_tensorboard()
+        trainer.train()
+        hparams = get_hparams()
+        trainer.save_rewards(hparams=hparams)
+        trainer.save_model(-1)
+        if trainer.logger_backend == "tensorboard":
+            cleanup_tensorboard()
+        training_succeeded = True
+    finally:
+        if trainer is not None:
+            try:
+                trainer.envs.close()
+            finally:
+                if trainer.logger_backend == "wandb":
+                    trainer.logger.finish(exit_code=0 if training_succeeded else 1)
+                else:
+                    trainer.logger.close()
 
 
 def main():

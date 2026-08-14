@@ -140,6 +140,9 @@ cp "$CONFIG_FILE" "$OUT_DIR/source_config.yaml"
     echo "commit=$CURRENT_COMMIT"
     echo "hostname=$(hostname)"
     echo "slurm_job_id=${SLURM_JOB_ID:-unknown}"
+    echo "gpu_request=${MANIMORPH_GRES:-unknown}"
+    echo "slurm_job_gpus=${SLURM_JOB_GPUS:-unknown}"
+    echo "cuda_visible_devices=${CUDA_VISIBLE_DEVICES:-unknown}"
     echo "started_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     echo "command=$0 $*"
 } > "$OUT_DIR/provenance.env"
@@ -162,6 +165,10 @@ export MUJOCO_GL=osmesa
 export PYTHONUNBUFFERED=1
 export PROJECT=/project/def-gberseth/ali62
 export WANDB_DIR="$OUT_DIR/wandb"
+export WANDB_CONSOLE=off
+export WANDB_DISABLE_CODE=true
+export WANDB_DISABLE_GIT=true
+export WANDB_IGNORE_GLOBS="*"
 export WANDB_INIT_TIMEOUT="${WANDB_INIT_TIMEOUT:-300}"
 export MANIMORPH_METHOD="$METHOD"
 export MANIMORPH_CONTROLLER="$CONTROLLER"
@@ -216,7 +223,13 @@ else
 fi
 
 cp "$VENV_DIR/requirements.freeze.txt" "$OUT_DIR/requirements.freeze.txt"
-nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader | tee "$OUT_DIR/gpu.txt"
+{
+    echo "requested_gres=${MANIMORPH_GRES:-unknown}"
+    echo "slurm_job_gpus=${SLURM_JOB_GPUS:-unknown}"
+    echo "cuda_visible_devices=${CUDA_VISIBLE_DEVICES:-unknown}"
+    nvidia-smi -L
+    nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader
+} | tee "$OUT_DIR/gpu.txt"
 
 echo "Run: $RUN_ID | method=$METHOD controller=$CONTROLLER seed=$SEED"
 echo "Git: $CURRENT_BRANCH @ $CURRENT_COMMIT"

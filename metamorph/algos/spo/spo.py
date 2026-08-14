@@ -358,10 +358,6 @@ class SPO:
                     wandb.config.update(hparams_to_save)
                     self.log_metric({"final_reward": final_env_reward}, self.env_steps_done(cfg.PPO.MAX_ITERS - 1))
 
-        if self.logger_backend == "wandb":
-            wandb.finish()
-
-    
     def save_video(self, save_dir, video_prefix='video', robot_name=None, task_name=None, controller_name=None, gripper_type=None):
         # Call make_vec_envs with save_video=False. We will wrap it with VecVideoRecorder manually
         # to use the new custom robot/task creation logic while maintaining the original structure.

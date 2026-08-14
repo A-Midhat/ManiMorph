@@ -293,7 +293,7 @@ BATCH_INDEX=0
 SUBMITTED_JOBS=()
 
 if [ "$DRY_RUN" = false ]; then
-    printf 'job_id\trun_id\tbatch\tseed\tcontroller\tmethod\tconfig\tnice\n' > "$MANIFEST"
+    printf 'job_id\trun_id\tbatch\tseed\tcontroller\tmethod\tconfig\tgres\tnice\n' > "$MANIFEST"
 fi
 
 for seed in "${SEEDS[@]}"; do
@@ -343,7 +343,7 @@ for seed in "${SEEDS[@]}"; do
                 --time="$time_limit" \
                 --gres="$GRES" \
                 --nice="$nice_value" \
-                --export=ALL,MANIMORPH_REPO_ROOT="$REPO_ROOT",WANDB_MODE_OVERRIDE="$WANDB_MODE_REQUEST",WANDB_PROJECT_OVERRIDE="$WANDB_PROJECT_REQUEST",WANDB_ENTITY_OVERRIDE="$WANDB_ENTITY_REQUEST",MANIMORPH_CAMPAIGN="$RUN_ID",MANIMORPH_METHOD="$method",MANIMORPH_CONTROLLER="$controller",MANIMORPH_SMOKE="$smoke_value",EXPECTED_GIT_COMMIT="$GIT_COMMIT",EXPECTED_GIT_BRANCH="$GIT_BRANCH" \
+                --export=ALL,MANIMORPH_REPO_ROOT="$REPO_ROOT",MANIMORPH_GRES="$GRES",WANDB_MODE_OVERRIDE="$WANDB_MODE_REQUEST",WANDB_PROJECT_OVERRIDE="$WANDB_PROJECT_REQUEST",WANDB_ENTITY_OVERRIDE="$WANDB_ENTITY_REQUEST",MANIMORPH_CAMPAIGN="$RUN_ID",MANIMORPH_METHOD="$method",MANIMORPH_CONTROLLER="$controller",MANIMORPH_SMOKE="$smoke_value",EXPECTED_GIT_COMMIT="$GIT_COMMIT",EXPECTED_GIT_BRANCH="$GIT_BRANCH" \
                 --parsable \
                 "$SUBMIT_SCRIPT" "$config" "$seed" "$controller" "$RUN_ID"); then
                 echo "Submission failed for $job_name" >&2
@@ -355,8 +355,8 @@ for seed in "${SEEDS[@]}"; do
             fi
 
             SUBMITTED_JOBS+=("$JOB_ID:$job_name")
-            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-                "$JOB_ID" "$RUN_ID" "$BATCH_INDEX" "$seed" "$controller" "$method" "$config" "$nice_value" >> "$MANIFEST"
+            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+                "$JOB_ID" "$RUN_ID" "$BATCH_INDEX" "$seed" "$controller" "$method" "$config" "$GRES" "$nice_value" >> "$MANIFEST"
             JOB_COUNT=$((JOB_COUNT + 1))
         done
 
