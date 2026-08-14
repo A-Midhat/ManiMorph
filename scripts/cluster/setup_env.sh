@@ -42,25 +42,30 @@ from importlib.metadata import version
 
 from packaging.version import Version
 
-import gym
-import lxml
-import mujoco
-import numpy
-import robosuite
-import scipy
-import tensorboard
-import wandb
-
-wandb_version = version("wandb")
-mujoco_version = version("mujoco")
-torch_version = version("torch")
-assert Version(wandb_version).base_version == "0.27.2", wandb_version
-assert Version(mujoco_version).base_version == "3.3.0", mujoco_version
-assert Version(torch_version).base_version == "2.2.0", torch_version
-print(
-    f"Python environment ready: torch={torch_version}, "
-    f"mujoco={mujoco.__version__}, wandb={wandb.__version__}"
-)
+expected = {
+    "gym": "0.17.1",
+    "lxml": "5.3.1",
+    "mujoco": "3.3.0",
+    "numpy": "1.26.4",
+    "pynput": "1.8.1",
+    "PyYAML": "6.0.2",
+    "python-xlib": "0.33",
+    "robosuite": "1.4.1",
+    "scipy": "1.15.2",
+    "tensorboard": "2.19.0",
+    "torch": "2.2.0",
+    "wandb": "0.27.2",
+}
+installed = {name: version(name) for name in expected}
+for name, expected_version in expected.items():
+    assert Version(installed[name]).base_version == expected_version, (
+        name,
+        installed[name],
+        expected_version,
+    )
+print("Cluster package versions verified:")
+for name in sorted(installed):
+    print(f"  {name}={installed[name]}")
 PY
 
 python -m pip freeze > "$VENV_DIR/requirements.freeze.txt"
