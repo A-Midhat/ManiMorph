@@ -17,6 +17,9 @@ bringing the workflow up.
 - Training split: five robots by three tasks; Sawyer is held out
 - Matrix: seven methods by two controllers by six seeds, for 84 jobs
 - Comparison order: seed, then OSC/JNT controller, then all seven matched methods
+- Full-job resources: one full A100 (`gpu:a100:1`), 16 CPUs, 48 GB host RAM,
+  and four days per job
+- Smoke resources: one 10 GB A100 MIG slice, eight CPUs, and two hours per job
 
 The launcher refuses dirty tracked source, records the exact branch and commit,
 creates unique output directories, and refuses to reuse either an existing
@@ -33,8 +36,10 @@ stale `RUNNING` marker must be reconciled with `sacct`, never counted as success
 
 ## Verified Status On 2026-08-14
 
-The cluster workflow has passed both required smoke gates. No full 84-job
-campaign was submitted while producing this runbook.
+The cluster workflow has passed both required smoke gates. The first full
+84-job submission was immediately aborted before training because it requested
+the smoke-sized GPU; the failure and corrected resource contract are recorded
+below.
 
 The verified one-job online smoke was:
 
@@ -392,6 +397,8 @@ FULL_ID="icra27-full-$(date -u +%Y%m%dT%H%M%SZ)"
 echo "$FULL_ID" | tee "$SCRATCH/manimorph-last-full.txt"
 
 bash scripts/cluster/launch_all.sh \
+  --gres gpu:a100:1 \
+  --cpus-per-task 16 \
   --start-spacing-minutes 1 \
   --wandb-mode online \
   --run-id "$FULL_ID"
@@ -403,6 +410,11 @@ dependencies preserve eligibility order relative to the first job, while lower
 seeds. The last job becomes eligible 83 minutes after the first starts, but
 training overlaps; this does not serialize three-day runs. Slurm still decides
 the exact start time from resource availability.
+
+Do not replace `gpu:a100:1` with the 10 GB smoke MIG resource. Full training
+uses 32 environments, while `VECENV.IN_SERIES=2` creates 16 environment worker
+processes. The 16-CPU request avoids oversubscribing those workers, and the full
+A100 provides 40 GB VRAM for the full batch.
 
 Monitor without keeping an SSH session open:
 
@@ -503,6 +515,22 @@ in 23 seconds to 4:32. Every configuration exited `0:0`; no environment archive
 or simulator change was needed. Smoke jobs retain a two-hour default, and the
 full matrix uses the same start staggering. The redundant preflight import
 process was removed so each job imports and exercises the stack once.
+
+### The first 60M campaign requested a smoke-sized GPU
+
+Campaign `icra27-full60m-20260814T035401Z` was submitted with the launcher's old
+default, `gpu:a100_2g.10gb:1`, even though the 32-environment full workload needs
+at least 32 GB VRAM. All 84 jobs were canceled immediately after the mismatch
+was noticed. Only anchor job `889340` had started, and it ran for one minute;
+the other 83 were pending. The campaign ID and manifest remain as an aborted
+audit record and must not be reused.
+
+The launcher now uses mode-aware defaults: full jobs request `gpu:a100:1` and
+16 CPUs, while explicit `--smoke` jobs retain the 10 GB MIG and eight CPUs.
+Both values are written to the submission manifest and per-run provenance. The
+full command also states both resource requests explicitly. Non-smoke launches
+now fail before `sbatch` if they request fewer than 16 CPUs or a known 5, 10, or
+20 GB MIG resource.
 
 ### Reusing a campaign ID replaced its submission manifest
 

@@ -12,7 +12,8 @@ SMOKE=false
 FILTER_METHOD=""
 FILTER_SEED=""
 FILTER_CONTROLLER=""
-GRES="${GRES_OVERRIDE:-gpu:a100_2g.10gb:1}"
+GRES="${GRES_OVERRIDE:-}"
+CPUS_PER_TASK="${CPUS_PER_TASK_OVERRIDE:-}"
 WANDB_MODE_REQUEST="${WANDB_MODE_OVERRIDE:-online}"
 WANDB_PROJECT_REQUEST="${WANDB_PROJECT_OVERRIDE:-ICRA27-ManiMorph-5R3T}"
 WANDB_ENTITY_REQUEST="${WANDB_ENTITY_OVERRIDE:-alimidhat62-org}"
@@ -33,6 +34,7 @@ Options:
   --controller osc|jnt       Restrict to one controller
   --run-id ID                Campaign identifier shared by all submitted jobs
   --gres RESOURCE            Slurm GPU request
+  --cpus-per-task N          CPU cores allocated to each job
   --start-spacing-minutes N  Stagger starts by N minutes from the first job
   --wandb-mode MODE          online, offline, or disabled
   --wandb-project PROJECT    W&B project name (not an API key)
@@ -91,6 +93,14 @@ while [ $# -gt 0 ]; do
             GRES="${1#*=}"
             shift
             ;;
+        --cpus-per-task)
+            CPUS_PER_TASK="${2:?--cpus-per-task requires a value}"
+            shift 2
+            ;;
+        --cpus-per-task=*)
+            CPUS_PER_TASK="${1#*=}"
+            shift
+            ;;
         --start-spacing-minutes)
             START_SPACING_MINUTES="${2:?--start-spacing-minutes requires a value}"
             shift 2
@@ -134,6 +144,21 @@ while [ $# -gt 0 ]; do
             ;;
     esac
 done
+
+if [ -z "$GRES" ]; then
+    if [ "$SMOKE" = true ]; then
+        GRES="gpu:a100_2g.10gb:1"
+    else
+        GRES="gpu:a100:1"
+    fi
+fi
+if [ -z "$CPUS_PER_TASK" ]; then
+    if [ "$SMOKE" = true ]; then
+        CPUS_PER_TASK=8
+    else
+        CPUS_PER_TASK=16
+    fi
+fi
 
 SEEDS=(1409 2008 3296 4177 5281 7331)
 CONTROLLERS=(osc jnt)
@@ -195,6 +220,22 @@ fi
 if ! [[ "$START_SPACING_MINUTES" =~ ^[0-9]+$ ]]; then
     echo "Start spacing must be a non-negative integer number of minutes" >&2
     exit 1
+fi
+if ! [[ "$CPUS_PER_TASK" =~ ^[1-9][0-9]*$ ]]; then
+    echo "CPUs per task must be a positive integer" >&2
+    exit 1
+fi
+if [ "$SMOKE" = false ] && [ "$CPUS_PER_TASK" -lt 16 ]; then
+    echo "Full runs require at least 16 CPUs for 32 envs with IN_SERIES=2" >&2
+    exit 1
+fi
+if [ "$SMOKE" = false ]; then
+    case "$GRES" in
+        *1g.5gb*|*2g.10gb*|*3g.20gb*|*4g.20gb*)
+            echo "Full runs require at least 32 GB VRAM; refusing MIG resource: $GRES" >&2
+            exit 1
+            ;;
+    esac
 fi
 
 GIT_COMMIT=$(git rev-parse HEAD)
@@ -296,6 +337,7 @@ echo "Seed filter:    ${FILTER_SEED:-all}"
 echo "Controller:     ${FILTER_CONTROLLER:-osc then jnt}"
 echo "W&B:            $WANDB_ENTITY_REQUEST/$WANDB_PROJECT_REQUEST ($WANDB_MODE_REQUEST)"
 echo "GPU request:    $GRES"
+echo "CPU request:    $CPUS_PER_TASK"
 echo "Start spacing:  $START_SPACING_MINUTES minute(s)"
 echo "Smoke:          $SMOKE"
 if [ "$SMOKE" = true ]; then
@@ -320,7 +362,7 @@ if [ "$DRY_RUN" = false ]; then
         echo "Choose a new --run-id." >&2
         exit 1
     fi
-    printf 'job_id\trun_id\tbatch\tseed\tcontroller\tmethod\tconfig\tgres\tnice\tstart_dependency\n' > "$MANIFEST"
+    printf 'job_id\trun_id\tbatch\tseed\tcontroller\tmethod\tconfig\tgres\tcpus_per_task\tnice\tstart_dependency\n' > "$MANIFEST"
 fi
 
 for seed in "${SEEDS[@]}"; do
@@ -377,9 +419,10 @@ for seed in "${SEEDS[@]}"; do
                 --job-name="$job_name" \
                 --time="$time_limit" \
                 --gres="$GRES" \
+                --cpus-per-task="$CPUS_PER_TASK" \
                 --nice="$nice_value" \
                 "${dependency_args[@]}" \
-                --export=ALL,MANIMORPH_REPO_ROOT="$REPO_ROOT",MANIMORPH_GRES="$GRES",MANIMORPH_START_DEPENDENCY="$start_dependency",WANDB_MODE_OVERRIDE="$WANDB_MODE_REQUEST",WANDB_PROJECT_OVERRIDE="$WANDB_PROJECT_REQUEST",WANDB_ENTITY_OVERRIDE="$WANDB_ENTITY_REQUEST",MANIMORPH_CAMPAIGN="$RUN_ID",MANIMORPH_METHOD="$method",MANIMORPH_CONTROLLER="$controller",MANIMORPH_SMOKE="$smoke_value",EXPECTED_GIT_COMMIT="$GIT_COMMIT",EXPECTED_GIT_BRANCH="$GIT_BRANCH" \
+                --export=ALL,MANIMORPH_REPO_ROOT="$REPO_ROOT",MANIMORPH_GRES="$GRES",MANIMORPH_CPUS_PER_TASK="$CPUS_PER_TASK",MANIMORPH_START_DEPENDENCY="$start_dependency",WANDB_MODE_OVERRIDE="$WANDB_MODE_REQUEST",WANDB_PROJECT_OVERRIDE="$WANDB_PROJECT_REQUEST",WANDB_ENTITY_OVERRIDE="$WANDB_ENTITY_REQUEST",MANIMORPH_CAMPAIGN="$RUN_ID",MANIMORPH_METHOD="$method",MANIMORPH_CONTROLLER="$controller",MANIMORPH_SMOKE="$smoke_value",EXPECTED_GIT_COMMIT="$GIT_COMMIT",EXPECTED_GIT_BRANCH="$GIT_BRANCH" \
                 --parsable \
                 "$SUBMIT_SCRIPT" "$config" "$seed" "$controller" "$RUN_ID"); then
                 echo "Submission failed for $job_name" >&2
@@ -395,8 +438,8 @@ for seed in "${SEEDS[@]}"; do
             if [ -z "$START_ANCHOR_JOB_ID" ]; then
                 START_ANCHOR_JOB_ID="$JOB_ID"
             fi
-            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-                "$JOB_ID" "$RUN_ID" "$BATCH_INDEX" "$seed" "$controller" "$method" "$config" "$GRES" "$nice_value" "$start_dependency" >> "$MANIFEST"
+            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+                "$JOB_ID" "$RUN_ID" "$BATCH_INDEX" "$seed" "$controller" "$method" "$config" "$GRES" "$CPUS_PER_TASK" "$nice_value" "$start_dependency" >> "$MANIFEST"
             JOB_COUNT=$((JOB_COUNT + 1))
         done
 

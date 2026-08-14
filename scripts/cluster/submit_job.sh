@@ -1,9 +1,9 @@
 #!/bin/bash
 #SBATCH --account=def-gberseth
 #SBATCH --time=4-00:00:00
-#SBATCH --cpus-per-task=8
+#SBATCH --cpus-per-task=16
 #SBATCH --mem=48G
-#SBATCH --gres=gpu:1
+#SBATCH --gres=gpu:a100:1
 #SBATCH --job-name=manimorph
 #SBATCH --output=logs/%x-%j.out
 #SBATCH --error=logs/%x-%j.err
@@ -142,6 +142,8 @@ cp "$CONFIG_FILE" "$OUT_DIR/source_config.yaml"
     echo "slurm_job_id=${SLURM_JOB_ID:-unknown}"
     echo "start_dependency=${MANIMORPH_START_DEPENDENCY:-none}"
     echo "gpu_request=${MANIMORPH_GRES:-unknown}"
+    echo "cpu_request=${MANIMORPH_CPUS_PER_TASK:-unknown}"
+    echo "slurm_cpus_per_task=${SLURM_CPUS_PER_TASK:-unknown}"
     echo "slurm_job_gpus=${SLURM_JOB_GPUS:-unknown}"
     echo "cuda_visible_devices=${CUDA_VISIBLE_DEVICES:-unknown}"
     echo "started_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -226,6 +228,8 @@ fi
 cp "$VENV_DIR/requirements.freeze.txt" "$OUT_DIR/requirements.freeze.txt"
 {
     echo "requested_gres=${MANIMORPH_GRES:-unknown}"
+    echo "requested_cpus_per_task=${MANIMORPH_CPUS_PER_TASK:-unknown}"
+    echo "slurm_cpus_per_task=${SLURM_CPUS_PER_TASK:-unknown}"
     echo "slurm_job_gpus=${SLURM_JOB_GPUS:-unknown}"
     echo "cuda_visible_devices=${CUDA_VISIBLE_DEVICES:-unknown}"
     nvidia-smi -L
