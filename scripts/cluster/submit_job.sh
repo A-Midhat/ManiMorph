@@ -145,7 +145,17 @@ cp "$CONFIG_FILE" "$OUT_DIR/source_config.yaml"
 } > "$OUT_DIR/provenance.env"
 git status --short --branch > "$OUT_DIR/git_status.txt"
 
+WANDB_MODE_REQUEST=${WANDB_MODE_OVERRIDE:-online}
+
 module load StdEnv/2023 python/3.11 gcc opencv mujoco/3.3.0
+if [ "$WANDB_MODE_REQUEST" = "online" ]; then
+    module load httpproxy/1.0
+    if ! curl --silent --show-error --max-time 15 --output /dev/null https://api.wandb.ai; then
+        echo "W&B endpoint is unreachable from the compute node through httpproxy/1.0" >&2
+        exit 1
+    fi
+    echo "W&B compute-node network path verified"
+fi
 source "$VENV_DIR/bin/activate"
 
 export MUJOCO_GL=osmesa
@@ -161,7 +171,6 @@ export MANIMORPH_GIT_BRANCH="$CURRENT_BRANCH"
 export WANDB_NAME="${METHOD}-${CONTROLLER}-s${SEED}"
 export WANDB_RUN_GROUP="${RUN_ID}-${METHOD}-${CONTROLLER}"
 
-WANDB_MODE_REQUEST=${WANDB_MODE_OVERRIDE:-online}
 WANDB_PROJECT_REQUEST=${WANDB_PROJECT_OVERRIDE:-ICRA27-ManiMorph-5R3T}
 WANDB_ENTITY_REQUEST=${WANDB_ENTITY_OVERRIDE:-alimidhat62-org}
 SMOKE_MODE=${MANIMORPH_SMOKE:-0}
@@ -206,31 +215,8 @@ else
     export WANDB_TAGS="full,$METHOD,$CONTROLLER"
 fi
 
-python - <<'PY'
-from importlib.metadata import version
-
-from packaging.version import Version
-
-import gym
-import lxml
-import mujoco
-import robosuite
-import torch
-import wandb
-
-wandb_version = version("wandb")
-mujoco_version = version("mujoco")
-if Version(wandb_version).base_version != "0.27.2":
-    raise RuntimeError(f"Expected wandb 0.27.2, found {wandb_version}")
-if Version(mujoco_version).base_version != "3.3.0":
-    raise RuntimeError(f"Expected mujoco 3.3.0, found {mujoco_version}")
-if not torch.cuda.is_available():
-    raise RuntimeError("CUDA is unavailable in the Slurm job")
-print(f"torch={torch.__version__} wandb={wandb.__version__} CUDA={torch.cuda.get_device_name(0)}")
-PY
-
-python -m pip freeze > "$OUT_DIR/requirements.freeze.txt"
-nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader > "$OUT_DIR/gpu.txt"
+cp "$VENV_DIR/requirements.freeze.txt" "$OUT_DIR/requirements.freeze.txt"
+nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader | tee "$OUT_DIR/gpu.txt"
 
 echo "Run: $RUN_ID | method=$METHOD controller=$CONTROLLER seed=$SEED"
 echo "Git: $CURRENT_BRANCH @ $CURRENT_COMMIT"
