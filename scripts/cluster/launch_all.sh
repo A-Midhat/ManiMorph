@@ -18,6 +18,7 @@ WANDB_PROJECT_REQUEST="${WANDB_PROJECT_OVERRIDE:-ICRA27-ManiMorph-5R3T}"
 WANDB_ENTITY_REQUEST="${WANDB_ENTITY_OVERRIDE:-alimidhat62-org}"
 RUN_ID="${RUN_ID_OVERRIDE:-}"
 NICE_STEP="${NICE_STEP_OVERRIDE:-1000}"
+SMOKE_TIME_LIMIT="${SMOKE_TIME_LIMIT_OVERRIDE:-02:00:00}"
 
 usage() {
     cat <<'EOF'
@@ -275,6 +276,9 @@ echo "Controller:     ${FILTER_CONTROLLER:-osc then jnt}"
 echo "W&B:            $WANDB_ENTITY_REQUEST/$WANDB_PROJECT_REQUEST ($WANDB_MODE_REQUEST)"
 echo "GPU request:    $GRES"
 echo "Smoke:          $SMOKE"
+if [ "$SMOKE" = true ]; then
+    echo "Smoke time:     $SMOKE_TIME_LIMIT"
+fi
 echo "Dry run:        $DRY_RUN"
 
 JOB_COUNT=0
@@ -317,7 +321,7 @@ for seed in "${SEEDS[@]}"; do
             time_limit="4-00:00:00"
             smoke_value=0
             if [ "$SMOKE" = true ]; then
-                time_limit="00:30:00"
+                time_limit="$SMOKE_TIME_LIMIT"
                 smoke_value=1
             fi
 

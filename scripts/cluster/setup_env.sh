@@ -49,15 +49,16 @@ import numpy
 import robosuite
 import scipy
 import tensorboard
-import torch
 import wandb
 
 wandb_version = version("wandb")
 mujoco_version = version("mujoco")
+torch_version = version("torch")
 assert Version(wandb_version).base_version == "0.27.2", wandb_version
 assert Version(mujoco_version).base_version == "3.3.0", mujoco_version
+assert Version(torch_version).base_version == "2.2.0", torch_version
 print(
-    f"Python environment ready: torch={torch.__version__}, "
+    f"Python environment ready: torch={torch_version}, "
     f"mujoco={mujoco.__version__}, wandb={wandb.__version__}"
 )
 PY
