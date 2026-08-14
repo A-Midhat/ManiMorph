@@ -11,6 +11,7 @@
 #SBATCH --mail-type=END,FAIL
 
 set -eEuo pipefail
+export PYTHONDONTWRITEBYTECODE=1
 
 REPO_ROOT=${MANIMORPH_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)}
 if [ ! -d "$REPO_ROOT/.git" ]; then
@@ -85,16 +86,47 @@ fi
 mkdir -p "$(dirname "$OUT_DIR")" logs
 mkdir "$OUT_DIR"
 
+RUN_COMPLETED=0
+TERMINATION_SIGNAL=""
+
+on_signal() {
+    TERMINATION_SIGNAL=$1
+    exit "$2"
+}
+
 on_exit() {
-    local rc=$?
-    printf 'exit_code=%s\nfinished_utc=%s\n' "$rc" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$OUT_DIR/exit_status.txt"
-    if [ "$rc" -eq 0 ]; then
+    local shell_rc=$?
+    local effective_rc=$shell_rc
+    local completed=false
+    trap - EXIT
+
+    if [ "$shell_rc" -eq 0 ] && [ "$RUN_COMPLETED" -eq 1 ]; then
+        completed=true
+    elif [ "$effective_rc" -eq 0 ]; then
+        effective_rc=1
+    fi
+
+    rm -f "$OUT_DIR/RUNNING" "$OUT_DIR/COMPLETED" "$OUT_DIR/FAILED"
+    printf \
+        'exit_code=%s\nshell_exit_code=%s\ntraining_completed=%s\ntermination_signal=%s\nfinished_utc=%s\n' \
+        "$effective_rc" \
+        "$shell_rc" \
+        "$RUN_COMPLETED" \
+        "${TERMINATION_SIGNAL:-none}" \
+        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        > "$OUT_DIR/exit_status.txt"
+    if [ "$completed" = true ]; then
         touch "$OUT_DIR/COMPLETED"
     else
         touch "$OUT_DIR/FAILED"
     fi
+    exit "$effective_rc"
 }
 trap on_exit EXIT
+trap 'on_signal HUP 129' HUP
+trap 'on_signal INT 130' INT
+trap 'on_signal TERM 143' TERM
+touch "$OUT_DIR/RUNNING"
 
 cp "$CONFIG_FILE" "$OUT_DIR/source_config.yaml"
 {
@@ -211,3 +243,5 @@ python -u tools/train_ppo.py \
     OUT_DIR "$OUT_DIR" \
     DEVICE cuda:0 \
     "${EXTRA_OPTS[@]}"
+
+RUN_COMPLETED=1
