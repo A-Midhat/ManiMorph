@@ -28,8 +28,8 @@ Usage: bash scripts/cluster/launch_all.sh [options]
 
 Options:
   --dry-run                  Print the matrix without submitting jobs
-  --smoke                    Submit one tiny update for seed 1409 (14 jobs)
-  --method NAME              Restrict to one of the seven method names
+  --smoke                    Submit one tiny update for seed 1409
+  --method NAME              Restrict to one configured method
   --seed SEED                Restrict to one configured seed
   --controller osc|jnt       Restrict to one controller
   --run-id ID                Campaign identifier shared by all submitted jobs
@@ -168,6 +168,7 @@ METHODS=(
     modumorph
     metamorph
     pure_gnn
+    pure_gnn_objnode
     manimorph_gnn
     manimorph_gcn
 )
@@ -178,6 +179,7 @@ declare -A DISPLAY_NAMES=(
     ["modumorph"]="ModuMorph"
     ["metamorph"]="MetaMorph"
     ["pure_gnn"]="PureGNN"
+    ["pure_gnn_objnode"]="PureGNNObjNode"
     ["manimorph_gnn"]="ManiMorphGNN"
     ["manimorph_gcn"]="ManiMorphGCN"
 )

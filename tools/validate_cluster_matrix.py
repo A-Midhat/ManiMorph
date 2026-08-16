@@ -21,6 +21,7 @@ METHODS = [
     "modumorph",
     "metamorph",
     "pure_gnn",
+    "pure_gnn_objnode",
     "manimorph_gnn",
     "manimorph_gcn",
 ]
@@ -73,6 +74,34 @@ def assert_all_nodes_ablation(controller: str, avg: dict, all_nodes: dict) -> No
         )
 
 
+def assert_pure_gnn_object_ablation(controller: str, flat: dict, object_node: dict) -> None:
+    flat_copy = copy.deepcopy(flat)
+    object_copy = copy.deepcopy(object_node)
+    for path in (
+        ("MODEL", "ADD_OBJECT_NODE"),
+        ("MODEL", "GNN", "OBJ_CONNECTIVITY"),
+        ("MODEL", "TRANSFORMER", "EXT_MIX"),
+        ("OUT_DIR",),
+    ):
+        drop_path(flat_copy, path)
+        drop_path(object_copy, path)
+    if flat_copy != object_copy:
+        raise AssertionError(
+            f"PureGNN {controller}: flat/object-node variants differ beyond object representation"
+        )
+
+    if flat["MODEL"]["ADD_OBJECT_NODE"] is not False:
+        raise AssertionError(f"PureGNN {controller}: flat baseline unexpectedly enables object node")
+    if flat["MODEL"]["TRANSFORMER"]["EXT_MIX"] != "late":
+        raise AssertionError(f"PureGNN {controller}: flat baseline must late-fuse object-state")
+    if object_node["MODEL"]["ADD_OBJECT_NODE"] is not True:
+        raise AssertionError(f"PureGNN {controller}: object-node ablation does not enable object node")
+    if object_node["MODEL"]["GNN"]["OBJ_CONNECTIVITY"] != "gripper_hand":
+        raise AssertionError(f"PureGNN {controller}: object node must connect to gripper/hand nodes")
+    if object_node["MODEL"]["TRANSFORMER"]["EXT_MIX"] != "none":
+        raise AssertionError(f"PureGNN {controller}: flat object late fusion must be disabled")
+
+
 def validate_config(method: str, controller: str, config: dict) -> None:
     _, expected_controller, decoder_dim = CONTROLLERS[controller]
     robot_entries = config["ROBOSUITE"]["TRAINING_MORPHOLOGIES"]
@@ -121,7 +150,16 @@ def main() -> None:
             configs[("manimorph_all_nodes", controller)],
         )
 
-    print(f"Validated {len(METHODS) * len(CONTROLLERS)} configs: 7 methods x 2 controllers")
+        assert_pure_gnn_object_ablation(
+            controller,
+            configs[("pure_gnn", controller)],
+            configs[("pure_gnn_objnode", controller)],
+        )
+
+    print(
+        f"Validated {len(METHODS) * len(CONTROLLERS)} configs: "
+        f"{len(METHODS)} methods x {len(CONTROLLERS)} controllers"
+    )
     print("Training split: 5 robots x 3 tasks; Sawyer held out")
     print(f"W&B destination: {ENTITY}/{PROJECT}")
 
