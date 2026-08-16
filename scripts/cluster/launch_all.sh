@@ -21,6 +21,7 @@ RUN_ID="${RUN_ID_OVERRIDE:-}"
 NICE_STEP="${NICE_STEP_OVERRIDE:-1000}"
 SMOKE_TIME_LIMIT="${SMOKE_TIME_LIMIT_OVERRIDE:-02:00:00}"
 START_SPACING_MINUTES="${START_SPACING_MINUTES_OVERRIDE:-1}"
+AFTEROK_JOB_IDS="${AFTEROK_JOB_IDS_OVERRIDE:-}"
 
 usage() {
     cat <<'EOF'
@@ -36,6 +37,7 @@ Options:
   --gres RESOURCE            Slurm GPU request
   --cpus-per-task N          CPU cores allocated to each job
   --start-spacing-minutes N  Stagger starts by N minutes from the first job
+  --afterok JOB_IDS           Start only after colon/comma-separated jobs succeed
   --wandb-mode MODE          online, offline, or disabled
   --wandb-project PROJECT    W&B project name (not an API key)
   --wandb-entity ENTITY      W&B entity/team name
@@ -107,6 +109,14 @@ while [ $# -gt 0 ]; do
             ;;
         --start-spacing-minutes=*)
             START_SPACING_MINUTES="${1#*=}"
+            shift
+            ;;
+        --afterok)
+            AFTEROK_JOB_IDS="${2:?--afterok requires one or more job IDs}"
+            shift 2
+            ;;
+        --afterok=*)
+            AFTEROK_JOB_IDS="${1#*=}"
             shift
             ;;
         --wandb-mode)
@@ -222,6 +232,15 @@ fi
 if ! [[ "$START_SPACING_MINUTES" =~ ^[0-9]+$ ]]; then
     echo "Start spacing must be a non-negative integer number of minutes" >&2
     exit 1
+fi
+AFTEROK_JOB_IDS=${AFTEROK_JOB_IDS//,/:}
+if [ -n "$AFTEROK_JOB_IDS" ] && ! [[ "$AFTEROK_JOB_IDS" =~ ^[0-9]+(:[0-9]+)*$ ]]; then
+    echo "After-ok dependencies must be numeric job IDs separated by colons or commas" >&2
+    exit 1
+fi
+GLOBAL_DEPENDENCY=""
+if [ -n "$AFTEROK_JOB_IDS" ]; then
+    GLOBAL_DEPENDENCY="afterok:$AFTEROK_JOB_IDS"
 fi
 if ! [[ "$CPUS_PER_TASK" =~ ^[1-9][0-9]*$ ]]; then
     echo "CPUs per task must be a positive integer" >&2
@@ -341,6 +360,7 @@ echo "W&B:            $WANDB_ENTITY_REQUEST/$WANDB_PROJECT_REQUEST ($WANDB_MODE_
 echo "GPU request:    $GRES"
 echo "CPU request:    $CPUS_PER_TASK"
 echo "Start spacing:  $START_SPACING_MINUTES minute(s)"
+echo "After-ok gate:  ${GLOBAL_DEPENDENCY:-none}"
 echo "Smoke:          $SMOKE"
 if [ "$SMOKE" = true ]; then
     echo "Smoke time:     $SMOKE_TIME_LIMIT"
@@ -409,12 +429,21 @@ for seed in "${SEEDS[@]}"; do
                 continue
             fi
 
-            start_dependency="none"
+            start_dependency="$GLOBAL_DEPENDENCY"
             dependency_args=()
             if [ "$START_SPACING_MINUTES" -gt 0 ] && [ -n "$START_ANCHOR_JOB_ID" ]; then
                 start_delay=$((JOB_COUNT * START_SPACING_MINUTES))
-                start_dependency="after:${START_ANCHOR_JOB_ID}+${start_delay}"
+                spacing_dependency="after:${START_ANCHOR_JOB_ID}+${start_delay}"
+                if [ -n "$start_dependency" ]; then
+                    start_dependency="${start_dependency},${spacing_dependency}"
+                else
+                    start_dependency="$spacing_dependency"
+                fi
+            fi
+            if [ -n "$start_dependency" ]; then
                 dependency_args=(--dependency="$start_dependency")
+            else
+                start_dependency="none"
             fi
 
             if ! JOB_ID=$(sbatch \
