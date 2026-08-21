@@ -1,0 +1,57 @@
+[project]
+name = "metamorph"
+version = "0.1.0"
+description = "ManiMorph: morphology-agnostic RL across robot arms and manipulation tasks."
+readme = "README.md"
+# Alliance clusters provide the `python/3.11` module; pin to it so the lock
+# resolves for exactly the interpreter the cluster runs.
+requires-python = ">=3.11,<3.12"
+
+# Exact pins, matching the stack verified in docs/NARVAL_CLUSTER_RUNBOOK.md and
+# asserted by scripts/cluster/setup_env.sh. Change these and that assertion
+# block has to change with them.
+dependencies = [
+    "gym==0.17.1",
+    "lxml==5.3.1",
+    "numpy==1.26.4",
+    "pynput==1.8.1",
+    "PyYAML==6.0.2",
+    "python-xlib==0.33",
+    "robosuite==1.4.1",
+    "scipy==1.15.2",
+    "tensorboard==2.19.0",
+    "torch==2.2.0",
+    "wandb==0.27.2",
+    # requirements-cluster.txt omits MuJoCo because the Alliance `mujoco/3.3.0`
+    # module supplies it on PYTHONPATH. A uv venv is self-contained, so pin it
+    # here at the same version the module provides: loading the module as well
+    # is then harmless (its PYTHONPATH shadows the venv copy with an identical
+    # version), but is no longer required.
+    "mujoco==3.3.0",
+]
+
+[project.optional-dependencies]
+# Only needed by metamorph/utils/optimizer.py's learning-rate plot and the
+# analyze_*.py paper scripts; no training path imports them.
+analysis = [
+    "matplotlib",
+    "pandas",
+    "seaborn",
+    "imageio",
+]
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["metamorph"]
+
+[tool.uv]
+# Alliance compute nodes have no outbound network. Resolve and download on a
+# login node, then `uv sync --frozen --offline` everywhere else against a cache
+# on shared storage (see scripts/cluster/setup_env_uv.sh).
+#
+# Do NOT let uv download its own managed CPython: the cluster's `python/3.11`
+# module is the interpreter the whole software stack is built against.
+python-preference = "only-system"
