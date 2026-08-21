@@ -35,7 +35,11 @@ python -m pip install \
     --no-index \
     --find-links "$WHEELHOUSE" \
     -r requirements-cluster.txt
-python -m pip install --no-deps -e .
+# --no-build-isolation: pyproject.toml declares a setuptools build backend, so
+# without this pip would spin up an isolated build env and fetch setuptools from
+# PyPI -- which defeats the --no-index install above and fails on any node
+# without outbound network. setuptools is already present in the virtualenv.
+python -m pip install --no-deps --no-build-isolation -e .
 python -m pip check
 
 python - <<'PY'

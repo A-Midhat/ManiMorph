@@ -181,6 +181,14 @@ METHODS=(
     pure_gnn_objnode
     manimorph_gnn
     manimorph_gcn
+    rodrinet
+    manimorph_rodri
+    # Kernel-source ablation for the Rodrigues encoder. Left out of the default
+    # matrix because it is +2 methods x 2 controllers x 6 seeds = 24 more jobs;
+    # tools/fk_probe.py screens the three sources far more cheaply first.
+    # Uncomment once the probe says which sources are worth cluster time.
+    # manimorph_rodri_slot
+    # manimorph_rodri_shared
 )
 
 declare -A DISPLAY_NAMES=(
@@ -192,6 +200,10 @@ declare -A DISPLAY_NAMES=(
     ["pure_gnn_objnode"]="PureGNNObjNode"
     ["manimorph_gnn"]="ManiMorphGNN"
     ["manimorph_gcn"]="ManiMorphGCN"
+    ["rodrinet"]="RodriNet"
+    ["manimorph_rodri"]="ManiMorphRodri"
+    ["manimorph_rodri_slot"]="ManiMorphRodriSlot"
+    ["manimorph_rodri_shared"]="ManiMorphRodriShared"
 )
 
 contains() {
