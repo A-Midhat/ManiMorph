@@ -473,6 +473,13 @@ _C.MODEL.ACTION_STD = 0.9
 # Use fixed or learnable std
 _C.MODEL.ACTION_STD_FIXED = True
 
+# Use a Beta policy over [-1, 1] instead of a Gaussian. The action space is
+# bounded and the wrapper clips, so a Gaussian puts mass outside the feasible
+# set and is a biased estimator; a Beta has finite support (Chou et al. 2017;
+# Petrazzini & Antonelo, arXiv:2111.02202). The decoder emits two concentrations
+# per action scalar, so this doubles the decoder's output width.
+_C.MODEL.USE_BETA_POLICY = False
+
 # Types of proprioceptive obs to include
 _C.MODEL.PROPRIOCEPTIVE_OBS_TYPES = [
     "body_xpos", "body_xvelp", "body_xvelr", "body_xquat", 
@@ -605,6 +612,60 @@ _C.MODEL.TRANSFORMER.USE_SWAT_RE = False
 # test per-node embed and decode
 _C.MODEL.TRANSFORMER.PER_NODE_EMBED = False
 _C.MODEL.TRANSFORMER.PER_NODE_DECODER = False
+
+# --------------------------------------------------------------------------- #
+# Rodrigues Network (arXiv:2506.02618) as a ManiMorph encoder component.
+# Replaces the self-attention / GNN encoder with stacked Rodrigues Blocks, a
+# learnable generalization of forward kinematics. Gated like the other variant
+# flags above, so MODEL.TYPE stays "transformer".
+# --------------------------------------------------------------------------- #
+_C.MODEL.TRANSFORMER.USE_RODRIGUES = False
+# Number of Rodrigues Blocks. Paper found 12 > 6 > 24; matched to NLAYERS here
+# so parameter counts stay comparable with the transformer baseline.
+_C.MODEL.TRANSFORMER.RODRIGUES_BLOCKS = 5
+# C_L: link feature channels, each a 4x4 matrix. C_L * 16 == LIMB_EMBED_SIZE
+# (8 * 16 == 128) makes the embedding bridge a pure reshape.
+_C.MODEL.TRANSFORMER.RODRIGUES_LINK_CHANNELS = 8
+# C_J: joint feature channels.
+_C.MODEL.TRANSFORMER.RODRIGUES_JOINT_CHANNELS = 4
+# Where per-joint Rodrigues kernels come from:
+#   "shared" - one operator for every joint of every robot
+#   "slot"   - one operator per node slot (closest to the paper; slot k means a
+#              different physical joint on Panda vs Jaco)
+#   "hn"     - hypernet mixes a shared basis using per-node morphology context
+_C.MODEL.TRANSFORMER.RODRIGUES_KERNEL_SOURCE = "hn"
+# R: size of the shared kernel basis, "hn" mode only.
+_C.MODEL.TRANSFORMER.RODRIGUES_HN_RANK = 8
+# Whether to include the conjugate (right-multiply) term of paper Eq. 8.
+_C.MODEL.TRANSFORMER.RODRIGUES_CONJUGATE = True
+# Joint Layer inside each block. The paper's ablation (Table 11) shows removing
+# it hurts despite its negligible parameter count; its FK-fitting network
+# (supp. D.1) nonetheless runs Rodrigues Layers alone.
+_C.MODEL.TRANSFORMER.RODRIGUES_JOINT_LAYER = True
+# Self-Attention Layer inside each block. The paper's ablation found it roughly
+# neutral on accuracy while holding most of the parameters, so it is switchable.
+_C.MODEL.TRANSFORMER.RODRIGUES_SELF_ATTENTION = True
+# Attention width inside the block; 0 means "use LIMB_EMBED_SIZE".
+_C.MODEL.TRANSFORMER.RODRIGUES_ATTN_DIM = 0
+# Init range for the cos/sin kernel entries (the bias term starts near identity).
+_C.MODEL.TRANSFORMER.RODRIGUES_INIT = 0.01
+# Recover the joint angle as atan2(sin, cos) from proprioceptive offsets 1 and 0.
+# OFF by default, and it should stay off until the observation carries the angle
+# itself: atan2 wraps to [-pi, pi], but UR5e has five of six joints ranged at
+# +/-2pi, Jaco all seven, Sawyer two, and Panda one. On those joints the recovery
+# aliases theta with theta +/- 2pi and puts a discontinuity at +/-pi, which is
+# worse than not having the angle at all.
+#
+# The structural gap it was meant to close is real -- no linear map reaches theta
+# from cos/sin, so exact forward kinematics is outside the hypothesis space --
+# but the fix belongs upstream: add the raw `joint_pos` that robosuite already
+# publishes next to joint_pos_cos/sin to the arm node's proprioceptive feature
+# set. That changes the observation width, so it lands with the kinematic context
+# features rather than silently here.
+_C.MODEL.TRANSFORMER.RODRIGUES_ANGLE_FROM_TRIG = False
+# Trade compute for activation memory; the operator's modulated inputs are
+# C_L * C_J * 16 floats per node.
+_C.MODEL.TRANSFORMER.RODRIGUES_GRAD_CHECKPOINT = False
 
 # --------------------------------------------------------------------------- #
 # Finetuning Options

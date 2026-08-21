@@ -6,6 +6,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from torch.distributions.normal import Normal
+from torch.distributions.beta import Beta
 
 from metamorph.config import cfg
 from metamorph.utils import model as tu
@@ -13,6 +14,7 @@ from metamorph.utils import model as tu
 from .transformer import TransformerEncoder
 from .transformer import TransformerEncoderLayerResidual
 from .gnn import GNNEncoder, GNNEncoderLayerResidual, build_adjacency_matrix
+from .rodrigues import RodriNetEncoder, build_parent_index
 
 
 def symlog(x):
@@ -25,7 +27,6 @@ def symexp(x):
     return torch.sign(x) * (torch.exp(torch.abs(x)) - 1.0)
 
 import time
-import matplotlib.pyplot as plt
 
 from metamorph.envs.wrappers.robosuite_wrappers import *
 import gym
@@ -110,10 +111,46 @@ class TransformerModel(nn.Module):
             print ('use PE abs')
             self.pos_embedding = PositionalEncoding1D(self.d_model, self.seq_len)
 
-        # Encoder (Transformer or GNN)
+        # Encoder (Rodrigues, Transformer, or GNN)
         self.use_gnn = (cfg.MODEL.TYPE == 'gnn')
+        self.use_rodrigues = self.model_args.USE_RODRIGUES
+        # The "hn" kernel source needs per-node morphology context even when the
+        # rest of the hypernetwork machinery is switched off, so that a pure
+        # Rodrigues baseline can still be run against the hn/slot/shared ablation.
+        self.rodrigues_needs_context = (
+            self.use_rodrigues
+            and self.model_args.RODRIGUES_KERNEL_SOURCE == 'hn'
+        )
 
-        if self.use_gnn:
+        if self.use_rodrigues and "proprioceptive" in cfg.MODEL.OBS_TO_NORM:
+            # The operator's joint feature is built from the per-node
+            # proprioceptive vector, whose first two entries on an arm node are
+            # cos(theta) and sin(theta). VecNormalize whitening destroys that
+            # encoding, and with it any chance of the operator reducing to
+            # forward kinematics. Every cluster config already sets
+            # MODEL.OBS_TO_NORM: [], so this only fires on a hand-rolled config.
+            raise ValueError(
+                "MODEL.TRANSFORMER.USE_RODRIGUES is incompatible with "
+                "'proprioceptive' in MODEL.OBS_TO_NORM: normalizing the "
+                "observation whitens the cos/sin joint encoding the Rodrigues "
+                "operator is built on. Set MODEL.OBS_TO_NORM: [] as the cluster "
+                "configs do."
+            )
+
+        if self.use_rodrigues:
+            # Under FIX_ATTENTION the Rodrigues Self-Attention Layer takes its
+            # queries and keys from the morphology context, exactly as the
+            # transformer encoder does. Without this the ModuMorph context
+            # modules would be built, run every forward, and never receive a
+            # gradient, because `context_to_base` is consumed only on the
+            # transformer branch.
+            self.rodrigues_encoder = RodriNetEncoder(
+                limb_obs_size, self.d_model, self.model_args.CONTEXT_EMBED_SIZE,
+                fix_attn_ctx_dim=(self.model_args.CONTEXT_EMBED_SIZE
+                                  if self.model_args.FIX_ATTENTION else None),
+            )
+            print('use Rodrigues encoder:', self.rodrigues_encoder.extra_repr())
+        elif self.use_gnn:
             gnn_cfg = cfg.MODEL.GNN
             gnn_layer = GNNEncoderLayerResidual(
                 cfg.MODEL.LIMB_EMBED_SIZE,
@@ -229,7 +266,8 @@ class TransformerModel(nn.Module):
                     nn.ReLU(), 
                 )
 
-        if self.model_args.HYPERNET or self.model_args.USE_HN_TASK:
+        if (self.model_args.HYPERNET or self.model_args.USE_HN_TASK
+                or self.rodrigues_needs_context):
             print ('use HN' if self.model_args.HYPERNET else 'use HN context for FiLM')
             # the network to generate context embedding from the morphology context
             context_obs_size = obs_space["context"].shape[0] // self.seq_len
@@ -360,7 +398,8 @@ class TransformerModel(nn.Module):
         # Compute the pure morphology context (task-agnostic)
         # This will be used by both morphology HNs and task HN (but task HN gets additional info)
         pure_morphology_context = None
-        if self.model_args.HYPERNET or self.model_args.USE_HN_TASK:
+        if (self.model_args.HYPERNET or self.model_args.USE_HN_TASK
+                or self.rodrigues_needs_context):
             pure_morphology_context = self.context_embed_HN(obs_context)
             pure_morphology_context = self.context_encoder_HN(pure_morphology_context)
 
@@ -429,7 +468,23 @@ class TransformerModel(nn.Module):
             # do not do dropout
             dropout_mask = 0.
 
-        if self.use_gnn:
+        if self.use_rodrigues:
+            edges = morphology_info.get('edges', None) if morphology_info else None
+            if edges is None:
+                raise ValueError(
+                    "USE_RODRIGUES needs `edges` in morphology_info; check the "
+                    "gating in ActorCritic.forward."
+                )
+            parent_index = build_parent_index(edges, obs_mask)
+            obs_embed_t = self.rodrigues_encoder(
+                obs_embed, obs, obs_mask, parent_index,
+                kernel_context=pure_morphology_context,
+                fix_attention_context=(
+                    context_embedding_attention
+                    if self.model_args.FIX_ATTENTION else None
+                ),
+            )
+        elif self.use_gnn:
             # GNN encoder: batch-first format (B, N, d_model)
             obs_embed_bf = obs_embed.permute(1, 0, 2)  # (seq, batch, d) -> (batch, seq, d)
 
@@ -627,10 +682,58 @@ class GlobalObsEncoder(nn.Module):
         return self.encoder(obs)
 
 
+class ScaledBeta:
+    """Beta policy over [-1, 1]^d, drop-in for `Normal`.
+
+    A Gaussian has infinite support while the action space is bounded, so
+    probability mass sits outside the feasible set and the environment's clip
+    turns it into a biased estimator. A Beta has finite support and removes that
+    bias (Chou et al. 2017; Petrazzini & Antonelo, arXiv:2111.02202).
+
+    Exposes `sample`/`rsample`/`log_prob`/`entropy`/`loc` so `ActorCritic`,
+    `Agent.act` and the analysis scripts keep working unchanged.
+
+    The bound is [-1, 1] by construction rather than read from the action space:
+    robosuite reports its gym action Box as (-inf, inf) -- the real limit lives
+    in the controller config -- so deriving a scale from `action_space.high`
+    would give inf and produce NaN actions.
+    """
+
+    _EPS = 1e-6
+
+    def __init__(self, alpha, beta):
+        self.dist = Beta(alpha, beta)
+
+    @property
+    def loc(self):
+        """Deterministic action: the distribution mean, rescaled."""
+        return 2.0 * self.dist.mean - 1.0
+
+    def sample(self):
+        return 2.0 * self.dist.sample() - 1.0
+
+    def rsample(self):
+        return 2.0 * self.dist.rsample() - 1.0
+
+    def log_prob(self, act):
+        unit = ((act + 1.0) / 2.0).clamp(self._EPS, 1.0 - self._EPS)
+        # Change of variables u = (a+1)/2 contributes a constant -log|da/du|.
+        return self.dist.log_prob(unit) - math.log(2.0)
+
+    def entropy(self):
+        return self.dist.entropy() + math.log(2.0)
+
+
 class ActorCritic(nn.Module):
     def __init__(self, obs_space, action_space):
         super(ActorCritic, self).__init__()
         self.seq_len = cfg.MODEL.MAX_LIMBS
+        self.use_beta = cfg.MODEL.USE_BETA_POLICY
+        if self.use_beta and cfg.ENV_NAME != "Robosuite-v0":
+            raise ValueError(
+                "MODEL.USE_BETA_POLICY is only wired for Robosuite-v0; the "
+                "Unimal/Modular action heads have not been ported."
+            )
         if cfg.MODEL.TYPE in ('transformer', 'gnn'):
             self.v_net = TransformerModel(obs_space, 1)
         else:
@@ -651,9 +754,13 @@ class ActorCritic(nn.Module):
             self.num_actions = cfg.MODEL.MAX_LIMBS
         elif cfg.ENV_NAME == "Robosuite-v0":
             if cfg.MODEL.TYPE in ('transformer', 'gnn'):
-                # 6D => OSC_POSE, 1D => jnt space
-                self.mu_net = TransformerModel(obs_space, cfg.MODEL.TRANSFORMER.DECODER_OUT_DIM)
-                self.num_actions = cfg.MODEL.MAX_LIMBS * cfg.MODEL.TRANSFORMER.DECODER_OUT_DIM
+                # 6D => OSC_POSE, 1D => jnt space. A Beta head needs two
+                # concentrations per action scalar, so the decoder emits twice
+                # as much per node; the action count itself is unchanged.
+                self.node_out_dim = cfg.MODEL.TRANSFORMER.DECODER_OUT_DIM
+                decoder_out = self.node_out_dim * (2 if self.use_beta else 1)
+                self.mu_net = TransformerModel(obs_space, decoder_out)
+                self.num_actions = cfg.MODEL.MAX_LIMBS * self.node_out_dim
             else:
                 # hard coded it
                 self.mu_net = MLPModel(obs_space, action_space.shape[0])
@@ -667,7 +774,9 @@ class ActorCritic(nn.Module):
                 log_std * torch.ones(1, self.num_actions), requires_grad=False,
             )
         else:
-            self.log_std = nn.Parameter(torch.zeros(1, self.num_actions))
+            self.log_std = nn.Parameter(
+                torch.zeros(1, self.num_actions), requires_grad=not self.use_beta,
+            )
 
     def forward(self, obs, act=None, return_attention=False, dropout_mask_v=None, dropout_mask_mu=None, unimal_ids=None, compute_val=True):
                 
@@ -697,8 +806,8 @@ class ActorCritic(nn.Module):
         if cfg.MODEL.TRANSFORMER.USE_SWAT_RE:
             # (batch_size, seq_len, traversal_num) ->(seq_len, batch_size, traversal_num)
             morphology_info['SWAT_RE'] = obs_dict['SWAT_RE']
-        # Pass edges for GNN adjacency construction
-        if cfg.MODEL.TYPE == 'gnn':
+        # Pass edges for GNN adjacency / Rodrigues parent-index construction
+        if cfg.MODEL.TYPE == 'gnn' or cfg.MODEL.TRANSFORMER.USE_RODRIGUES:
             morphology_info['edges'] = edges
 
         if len(morphology_info.keys()) == 0:
@@ -733,8 +842,19 @@ class ActorCritic(nn.Module):
             return_attention=return_attention, dropout_mask=dropout_mask_mu, 
             unimal_ids=unimal_ids, 
         )
-        std = torch.exp(self.log_std)
-        pi = Normal(mu, std)
+        if self.use_beta:
+            # (B, L * 2D) -> two (B, L * D) blocks, node-major so the layout
+            # still lines up with act_padding_mask.
+            raw = mu.view(-1, self.seq_len, 2 * self.node_out_dim)
+            alpha_raw, beta_raw = raw[..., :self.node_out_dim], raw[..., self.node_out_dim:]
+            # softplus + 1 keeps both concentrations >= 1, which rules out the
+            # U-shaped densities that appear as either parameter approaches 0.
+            alpha = F.softplus(alpha_raw.reshape(mu.shape[0], -1)) + 1.0
+            beta = F.softplus(beta_raw.reshape(mu.shape[0], -1)) + 1.0
+            pi = ScaledBeta(alpha, beta)
+        else:
+            std = torch.exp(self.log_std)
+            pi = Normal(mu, std)
 
         if act is not None:
             # ------------------------------------------------------------------
