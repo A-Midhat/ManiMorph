@@ -24,7 +24,26 @@ METHODS = [
     "pure_gnn_objnode",
     "manimorph_gnn",
     "manimorph_gcn",
+    "rodrinet",
+    "manimorph_rodri",
+    "manimorph_rodri_slot",
+    "manimorph_rodri_shared",
 ]
+# Every knob the Rodrigues component adds. Dropped wholesale when comparing a
+# config against its non-Rodrigues counterpart.
+RODRIGUES_KEYS = (
+    "USE_RODRIGUES",
+    "RODRIGUES_BLOCKS",
+    "RODRIGUES_LINK_CHANNELS",
+    "RODRIGUES_JOINT_CHANNELS",
+    "RODRIGUES_KERNEL_SOURCE",
+    "RODRIGUES_HN_RANK",
+    "RODRIGUES_CONJUGATE",
+    "RODRIGUES_SELF_ATTENTION",
+    "RODRIGUES_ATTN_DIM",
+    "RODRIGUES_INIT",
+    "RODRIGUES_GRAD_CHECKPOINT",
+)
 CONTROLLERS = {
     "osc": ("", "OSC_POSE", 6),
     "jnt": ("_jnt", "JOINT_VELOCITY", 1),
@@ -60,6 +79,63 @@ def assert_controller_pair(method: str, osc: dict, jnt: dict) -> None:
         drop_path(jnt_copy, path)
     if osc_copy != jnt_copy:
         raise AssertionError(f"{method}: OSC/JNT configs differ beyond controller, decoder, and output")
+
+
+def drop_optional(config: dict, path: tuple[str, ...]) -> None:
+    """Like drop_path, but tolerates a key the other config does not carry."""
+    parent = config
+    for key in path[:-1]:
+        parent = parent.get(key)
+        if parent is None:
+            return
+    parent.pop(path[-1], None)
+
+
+def assert_rodrigues_ablation(controller: str, base: str, base_cfg: dict,
+                              rodri: str, rodri_cfg: dict) -> None:
+    """The Rodrigues variant must differ from its base in the encoder alone."""
+    base_copy = copy.deepcopy(base_cfg)
+    rodri_copy = copy.deepcopy(rodri_cfg)
+    for key in RODRIGUES_KEYS:
+        drop_optional(base_copy, ("MODEL", "TRANSFORMER", key))
+        drop_optional(rodri_copy, ("MODEL", "TRANSFORMER", key))
+    drop_path(base_copy, ("OUT_DIR",))
+    drop_path(rodri_copy, ("OUT_DIR",))
+    if base_copy != rodri_copy:
+        raise AssertionError(
+            f"{rodri} {controller}: differs from {base} beyond the Rodrigues encoder"
+        )
+    if base_cfg["MODEL"]["TRANSFORMER"].get("USE_RODRIGUES", False):
+        raise AssertionError(f"{base} {controller}: baseline must not enable Rodrigues")
+    if rodri_cfg["MODEL"]["TRANSFORMER"].get("USE_RODRIGUES") is not True:
+        raise AssertionError(f"{rodri} {controller}: Rodrigues encoder is not enabled")
+
+
+def assert_kernel_source_ablation(controller: str, methods: dict) -> None:
+    """Kernel-source variants may differ in exactly that one key."""
+    names = list(methods)
+    reference = names[0]
+    ref_copy = copy.deepcopy(methods[reference])
+    drop_path(ref_copy, ("MODEL", "TRANSFORMER", "RODRIGUES_KERNEL_SOURCE"))
+    drop_path(ref_copy, ("OUT_DIR",))
+    seen = {methods[reference]["MODEL"]["TRANSFORMER"]["RODRIGUES_KERNEL_SOURCE"]}
+    for name in names[1:]:
+        other = copy.deepcopy(methods[name])
+        source = other["MODEL"]["TRANSFORMER"]["RODRIGUES_KERNEL_SOURCE"]
+        drop_path(other, ("MODEL", "TRANSFORMER", "RODRIGUES_KERNEL_SOURCE"))
+        drop_path(other, ("OUT_DIR",))
+        if other != ref_copy:
+            raise AssertionError(
+                f"{name} {controller}: differs from {reference} beyond the kernel source"
+            )
+        if source in seen:
+            raise AssertionError(f"{name} {controller}: duplicate kernel source {source}")
+        seen.add(source)
+    expected = {"hn", "slot", "shared"}
+    if seen != expected:
+        raise AssertionError(
+            f"kernel-source ablation {controller}: expected {sorted(expected)}, got {sorted(seen)}"
+        )
 
 
 def assert_all_nodes_ablation(controller: str, avg: dict, all_nodes: dict) -> None:
@@ -132,6 +208,18 @@ def validate_config(method: str, controller: str, config: dict) -> None:
         )
 
 
+def _as_transformer_encoder(config: dict) -> dict:
+    """PureGNN's config with its encoder swapped to the transformer family.
+
+    `rodrinet` is that same bias-only baseline with the Rodrigues encoder in
+    place of the GNN, so this normalization is what makes the two comparable.
+    """
+    normalized = copy.deepcopy(config)
+    normalized["MODEL"]["TYPE"] = "transformer"
+    normalized["MODEL"].pop("GNN", None)
+    return normalized
+
+
 def main() -> None:
     configs: dict[tuple[str, str], dict] = {}
     for method in METHODS:
@@ -155,6 +243,29 @@ def main() -> None:
             configs[("pure_gnn", controller)],
             configs[("pure_gnn_objnode", controller)],
         )
+
+        assert_rodrigues_ablation(
+            controller,
+            "manimorph", configs[("manimorph", controller)],
+            "manimorph_rodri", configs[("manimorph_rodri", controller)],
+        )
+
+        assert_rodrigues_ablation(
+            controller,
+            "pure_gnn_objnode", _as_transformer_encoder(
+                configs[("pure_gnn_objnode", controller)]
+            ),
+            "rodrinet", configs[("rodrinet", controller)],
+        )
+
+        assert_kernel_source_ablation(controller, {
+            name: configs[(name, controller)]
+            for name in (
+                "manimorph_rodri",
+                "manimorph_rodri_slot",
+                "manimorph_rodri_shared",
+            )
+        })
 
     print(
         f"Validated {len(METHODS) * len(CONTROLLERS)} configs: "
