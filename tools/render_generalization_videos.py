@@ -21,6 +21,10 @@ from metamorph.evaluation.runner import (
     render_successful_episode,
     validate_controller,
 )
+from metamorph.evaluation.sawyer_asset import (
+    inspect_sawyer_asset,
+    require_patched_sawyer_asset,
+)
 
 
 def parse_args() -> argparse.Namespace:
@@ -145,6 +149,8 @@ def main() -> None:
     ]
     if args.max_conditions is not None:
         records = records[: args.max_conditions]
+    if any(record["robot"] == "Sawyer" for record in records):
+        require_patched_sawyer_asset()
     video_provenance_path = args.output_dir / "provenance.json"
     index_path = args.output_dir / "videos.jsonl"
     completed_path = args.output_dir / "COMPLETED"
@@ -172,6 +178,7 @@ def main() -> None:
         "source_run_dir": str(args.run_dir),
         "checkpoint_sha256": sha256_file(checkpoint_path),
         "training_config_sha256": sha256_file(config_path),
+        "sawyer_asset": inspect_sawyer_asset(),
         "controller_key": args.controller,
         "attempts": args.attempts,
         "video_seed": args.video_seed,
@@ -189,6 +196,7 @@ def main() -> None:
             "source_run_dir",
             "checkpoint_sha256",
             "training_config_sha256",
+            "sawyer_asset",
             "controller_key",
             "attempts",
             "video_seed",

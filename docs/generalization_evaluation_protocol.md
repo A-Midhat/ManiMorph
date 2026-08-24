@@ -49,6 +49,10 @@ an absolute fraction.
   observations.
 - Sawyer is the primary kinematic generalization result because it is a real,
   coherent held-out robot model.
+- Robosuite 1.4.1's Sawyer `head_1` and `head_4` visual meshes require
+  `inertia="shell"` under the cluster MuJoCo build. Cluster jobs apply only
+  this verified two-line compatibility patch, guarded by known before/after
+  SHA-256 hashes, and record the resulting asset hash in provenance.
 - Joint-anchor offset scaling changes kinematics but does not coherently resize
   link meshes or inertias. It is experimental, excluded from the core profile,
   and must pass offscreen geometry/video inspection before a long run or paper

@@ -32,6 +32,10 @@ from metamorph.evaluation.runner import (
     load_checkpoint,
     validate_controller,
 )
+from metamorph.evaluation.sawyer_asset import (
+    inspect_sawyer_asset,
+    require_patched_sawyer_asset,
+)
 
 
 def parse_args() -> argparse.Namespace:
@@ -126,6 +130,7 @@ def validate_resume(existing: dict[str, Any], current: dict[str, Any]) -> None:
         "checkpoint_sha256",
         "training_config_sha256",
         "protocol_sha256",
+        "sawyer_asset",
         "profile",
         "episodes",
         "num_envs",
@@ -162,7 +167,6 @@ def main() -> None:
         conditions = conditions[: args.max_conditions]
     if not conditions:
         raise RuntimeError("No evaluation conditions matched the requested filters")
-
     print(f"Profile: {args.profile}")
     print(f"Conditions: {len(conditions)}")
     print("Suites:")
@@ -176,6 +180,8 @@ def main() -> None:
         return
     if args.output_dir is None:
         raise ValueError("--output-dir is required unless --dry-run is used")
+    if any(condition.robot == "Sawyer" for condition in conditions):
+        require_patched_sawyer_asset()
 
     run_dir = args.run_dir.resolve()
     if not (run_dir / "COMPLETED").is_file():
@@ -268,6 +274,7 @@ def main() -> None:
         "torch": torch.__version__,
         "mujoco": importlib.metadata.version("mujoco"),
         "robosuite": importlib.metadata.version("robosuite"),
+        "sawyer_asset": inspect_sawyer_asset(),
         "repo": str(Path.cwd().resolve()),
         "eval_branch": git_output("branch", "--show-current"),
         "eval_commit": git_output("rev-parse", "HEAD"),

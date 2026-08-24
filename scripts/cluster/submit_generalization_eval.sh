@@ -77,6 +77,9 @@ export MUJOCO_GL=osmesa
 export OMP_NUM_THREADS=1
 export MKL_NUM_THREADS=1
 
+python -u tools/patch_sawyer_asset.py \
+    --provenance "$OUT_DIR/sawyer_asset_patch.json"
+
 EXTRA_ARGS=()
 if [ -f "$OUT_DIR/results.jsonl" ] || [ -f "$OUT_DIR/provenance.json" ] || [ -f "$OUT_DIR/conditions.json" ]; then
     EXTRA_ARGS+=(--resume)
