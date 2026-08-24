@@ -1,0 +1,202 @@
+protocol_version: 1
+name: corl-generalization-v1
+
+defaults:
+  episodes: 10
+  num_envs: 8
+  deterministic: true
+  eval_seed: 260824
+  horizon: 500
+
+robot_groups:
+  trained: [Panda, UR5e, Kinova3, IIWA, Jaco]
+  held_out: [Sawyer]
+
+profiles:
+  core:
+    suites:
+      - novel_object_nominal
+      - seen_object_variation
+      - held_out_robot
+      - trained_arm_dynamics
+    value_set: anchors
+  paper:
+    suites:
+      - novel_object_nominal
+      - novel_object_sweep
+    value_set: full
+  variation_full:
+    suites: [seen_object_variation]
+    value_set: full
+  dynamics_full:
+    suites: [trained_arm_dynamics]
+    value_set: full
+  kinematics_smoke:
+    suites: [trained_arm_kinematics_experimental]
+    value_set: anchors
+
+suites:
+  novel_object_nominal:
+    category: novel_object_type
+    robots: trained
+    cases:
+      - name: ball
+        task: LiftBall
+        source_task: Lift
+      - name: cylinder
+        task: LiftCylinder
+        source_task: Lift
+
+  novel_object_sweep:
+    category: novel_object_robustness
+    robots: trained
+    cases:
+      - name: ball
+        task: LiftBall
+        source_task: Lift
+        parameters: &novel_object_parameters
+          - name: object_scale_factor
+            nominal: 1.0
+            anchors: [0.5, 2.0]
+            full: [0.5, 0.666667, 0.833333, 1.0, 1.166667, 1.333333, 1.5, 1.666667, 1.833333, 2.0]
+          - name: object_density_factor
+            nominal: 1.0
+            anchors: [0.5, 2.0]
+            full: [0.5, 0.666667, 0.833333, 1.0, 1.166667, 1.333333, 1.5, 1.666667, 1.833333, 2.0]
+          - name: object_friction_factor
+            nominal: 1.0
+            anchors: [0.5, 2.0]
+            full: [0.5, 0.666667, 0.833333, 1.0, 1.166667, 1.333333, 1.5, 1.666667, 1.833333, 2.0]
+      - name: cylinder
+        task: LiftCylinder
+        source_task: Lift
+        parameters: *novel_object_parameters
+
+  seen_object_variation:
+    category: in_family_object_variation
+    robots: trained
+    cases:
+      - name: lift_cube
+        task: LiftScalableCube
+        baseline_task: Lift
+        source_task: Lift
+        include_baseline: true
+        parameters:
+          - name: object_scale_factor
+            nominal: 1.0
+            anchors: [0.5, 2.0]
+            full: [0.5, 0.666667, 0.833333, 1.0, 1.166667, 1.333333, 1.5, 1.666667, 1.833333, 2.0]
+          - name: object_density_factor
+            nominal: 1.0
+            anchors: [0.5, 2.0]
+            full: [0.5, 0.666667, 0.833333, 1.0, 1.166667, 1.333333, 1.5, 1.666667, 1.833333, 2.0]
+          - name: object_friction_factor
+            nominal: 1.0
+            anchors: [0.5, 2.0]
+            full: [0.5, 0.666667, 0.833333, 1.0, 1.166667, 1.333333, 1.5, 1.666667, 1.833333, 2.0]
+      - name: door
+        task: Door
+        baseline_task: Door
+        source_task: Door
+        include_baseline: true
+        parameters:
+          - name: door_hinge_damping_factor
+            nominal: 1.0
+            anchors: [0.25, 4.0]
+            full: [0.25, 0.4, 0.6, 0.8, 1.0, 1.25, 1.6, 2.0, 3.0, 4.0]
+          - name: door_hinge_frictionloss_factor
+            nominal: 1.0
+            anchors: [0.25, 4.0]
+            full: [0.25, 0.4, 0.6, 0.8, 1.0, 1.25, 1.6, 2.0, 3.0, 4.0]
+      - name: wipe
+        task: Wipe
+        baseline_task: Wipe
+        source_task: Wipe
+        include_baseline: true
+        parameters:
+          - name: wipe_surface_friction_factor
+            nominal: 1.0
+            anchors: [0.25, 4.0]
+            full: [0.25, 0.4, 0.6, 0.8, 1.0, 1.25, 1.6, 2.0, 3.0, 4.0]
+          - name: wipe_line_width_factor
+            nominal: 1.0
+            anchors: [0.5, 1.5]
+            full: [0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.35, 1.5]
+          - name: wipe_coverage
+            nominal: 0.6
+            anchors: [0.3, 0.9]
+            full: [0.3, 0.4, 0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.9]
+          - name: wipe_two_clusters
+            nominal: false
+            anchors: [true]
+            full: [true]
+
+  held_out_robot:
+    category: unseen_robot
+    robots: held_out
+    cases:
+      - {name: lift, task: Lift, source_task: Lift}
+      - {name: door, task: Door, source_task: Door}
+      - {name: wipe, task: Wipe, source_task: Wipe}
+
+  trained_arm_dynamics:
+    category: trained_robot_dynamics
+    robots: trained
+    cases:
+      - &dynamics_case
+        name: lift
+        task: Lift
+        source_task: Lift
+        include_baseline: true
+        parameters: &dynamics_parameters
+          - name: arm_mass_inertia_factor
+            nominal: 1.0
+            anchors: [0.5, 1.5]
+            full: [0.5, 0.75, 1.0, 1.25, 1.5]
+          - name: arm_joint_damping_factor
+            nominal: 1.0
+            anchors: [0.5, 1.5]
+            full: [0.5, 0.75, 1.0, 1.25, 1.5]
+          - name: arm_joint_frictionloss_factor
+            nominal: 1.0
+            anchors: [0.5, 1.5]
+            full: [0.5, 0.75, 1.0, 1.25, 1.5]
+          - name: arm_joint_armature_factor
+            nominal: 1.0
+            anchors: [0.5, 1.5]
+            full: [0.5, 0.75, 1.0, 1.25, 1.5]
+      - name: door
+        task: Door
+        source_task: Door
+        include_baseline: true
+        parameters: *dynamics_parameters
+      - name: wipe
+        task: Wipe
+        source_task: Wipe
+        include_baseline: true
+        parameters: *dynamics_parameters
+
+  trained_arm_kinematics_experimental:
+    category: trained_robot_kinematics_experimental
+    robots: trained
+    experimental: true
+    cases:
+      - name: lift
+        task: Lift
+        source_task: Lift
+        include_baseline: true
+        parameters: &kinematics_parameters
+          - name: arm_joint_anchor_offset_factor
+            nominal: 1.0
+            anchors: [0.95, 1.05]
+            full: [0.9, 0.95, 1.0, 1.05, 1.1]
+      - name: door
+        task: Door
+        source_task: Door
+        include_baseline: true
+        parameters: *kinematics_parameters
+      - name: wipe
+        task: Wipe
+        source_task: Wipe
+        include_baseline: true
+        parameters: *kinematics_parameters
