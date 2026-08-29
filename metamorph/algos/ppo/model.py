@@ -5,6 +5,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from torch.distributions.beta import Beta
 from torch.distributions.normal import Normal
 
 from metamorph.config import cfg
@@ -13,6 +14,33 @@ from metamorph.utils import model as tu
 from .transformer import TransformerEncoder
 from .transformer import TransformerEncoderLayerResidual
 from .gnn import GNNEncoder, GNNEncoderLayerResidual, build_adjacency_matrix
+
+
+class ScaledBeta:
+    """Independent Beta actions transformed from [0, 1] to [-1, 1]."""
+
+    def __init__(self, concentration1, concentration0):
+        self.base_dist = Beta(concentration1, concentration0)
+
+    @property
+    def loc(self):
+        return 2.0 * self.base_dist.mean - 1.0
+
+    @property
+    def stddev(self):
+        return 2.0 * self.base_dist.variance.sqrt()
+
+    def sample(self):
+        return 2.0 * self.base_dist.sample() - 1.0
+
+    def log_prob(self, value):
+        unit_value = (value + 1.0) * 0.5
+        eps = torch.finfo(unit_value.dtype).eps
+        unit_value = unit_value.clamp(min=eps, max=1.0 - eps)
+        return self.base_dist.log_prob(unit_value) - math.log(2.0)
+
+    def entropy(self):
+        return self.base_dist.entropy() + math.log(2.0)
 
 
 def symlog(x):
@@ -297,9 +325,18 @@ class TransformerModel(nn.Module):
                 raise ValueError(f"Unknown FILM_CONTEXT_MODE: {film_context_mode}")
             film_out_dim = self.d_model * 2
 
-            # Create the FiLM generator network
+            film_output_activation = self.model_args.FILM_OUTPUT_ACTIVATION
+            if film_output_activation not in ("relu", "linear"):
+                raise ValueError(
+                    "FILM_OUTPUT_ACTIVATION must be 'relu' or 'linear', got "
+                    f"{film_output_activation!r}"
+                )
+
+            # Preserve the historical final ReLU unless the ablation opts into
+            # an unconstrained linear FiLM output.
             self.hnet_t = tu.make_mlp_default(
-                [hn_task_input_dim] + film_hidden_dims + [film_out_dim]
+                [hn_task_input_dim] + film_hidden_dims + [film_out_dim],
+                final_nonlinearity=(film_output_activation == "relu"),
             )
         # whether to use SWAT PE and RE: default to False
         if self.model_args.USE_SWAT_PE:
@@ -308,6 +345,22 @@ class TransformerModel(nn.Module):
         self.dropout = nn.Dropout(p=0.1)
 
         self.init_weights()
+        self._maybe_identity_initialize_film()
+
+    def _maybe_identity_initialize_film(self):
+        if not self.model_args.USE_HN_TASK or not self.model_args.FILM_IDENTITY_INIT:
+            return
+        if self.model_args.FILM_OUTPUT_ACTIVATION != "linear":
+            raise ValueError(
+                "FILM_IDENTITY_INIT requires FILM_OUTPUT_ACTIVATION='linear'"
+            )
+
+        final_layer = next(
+            module for module in reversed(self.hnet_t) if isinstance(module, nn.Linear)
+        )
+        nn.init.zeros_(final_layer.weight)
+        nn.init.zeros_(final_layer.bias)
+        final_layer.bias.data[: self.d_model].fill_(1.0)
 
     def init_weights(self):
         # init obs embedding
@@ -490,7 +543,7 @@ class TransformerModel(nn.Module):
 
         # Late-fusion task embedding for non-FiLM methods
         if cfg.MODEL.TASK_LATE_FUSION and not self.model_args.USE_HN_TASK and cfg.MODEL.TASK_EMBED_DIM > 0:
-            task_indices = unimal_ids.squeeze() if len(unimal_ids.shape) > 1 else unimal_ids
+            task_indices = unimal_ids.reshape(-1)
             task_emb = self.task_embed(task_indices)  # [batch_size, task_embed_dim]
             task_emb_broadcast = task_emb.unsqueeze(0).expand(self.seq_len, -1, -1)  # [seq_len, batch_size, task_embed_dim]
             decoder_input = torch.cat([decoder_input, task_emb_broadcast], dim=-1)
@@ -521,7 +574,7 @@ class TransformerModel(nn.Module):
                 raise ValueError(f"Unknown FILM_CONTEXT_MODE: {film_context_mode}")
 
             # Get the task embedding using the passed-in `unimal_ids`
-            task_indices = unimal_ids.squeeze() if len(unimal_ids.shape) > 1 else unimal_ids
+            task_indices = unimal_ids.reshape(-1)
             task_embedding = self.task_embed(task_indices)  # Shape: [batch_size, task_embed_dim]
 
                 # Concatenate morphology context with task embedding for global modulation
@@ -637,37 +690,57 @@ class ActorCritic(nn.Module):
             # MLP network
             self.v_net = MLPModel(obs_space, cfg.MODEL.MAX_LIMBS)
 
+        self.action_distribution = cfg.MODEL.ACTION_DISTRIBUTION.lower()
+        if self.action_distribution not in ("gaussian", "beta"):
+            raise ValueError(
+                "MODEL.ACTION_DISTRIBUTION must be 'gaussian' or 'beta', got "
+                f"{cfg.MODEL.ACTION_DISTRIBUTION!r}"
+            )
+        if self.action_distribution == "beta" and cfg.PPO.USE_SPO:
+            raise ValueError("The Beta action distribution is not implemented for SPO")
+
+        policy_output_multiplier = 2 if self.action_distribution == "beta" else 1
+
         if cfg.ENV_NAME == "Unimal-v0":
             if cfg.MODEL.TYPE in ('transformer', 'gnn'):
-                self.mu_net = TransformerModel(obs_space, 2)
+                self.mu_net = TransformerModel(obs_space, 2 * policy_output_multiplier)
             else:
-                self.mu_net = MLPModel(obs_space, cfg.MODEL.MAX_LIMBS * 2)
+                self.mu_net = MLPModel(
+                    obs_space, cfg.MODEL.MAX_LIMBS * 2 * policy_output_multiplier
+                )
             self.num_actions = cfg.MODEL.MAX_LIMBS * 2
         elif cfg.ENV_NAME == 'Modular-v0':
             if cfg.MODEL.TYPE in ('transformer', 'gnn'):
-                self.mu_net = TransformerModel(obs_space, 1)
+                self.mu_net = TransformerModel(obs_space, policy_output_multiplier)
             else:
-                self.mu_net = MLPModel(obs_space, cfg.MODEL.MAX_LIMBS)
+                self.mu_net = MLPModel(
+                    obs_space, cfg.MODEL.MAX_LIMBS * policy_output_multiplier
+                )
             self.num_actions = cfg.MODEL.MAX_LIMBS
         elif cfg.ENV_NAME == "Robosuite-v0":
             if cfg.MODEL.TYPE in ('transformer', 'gnn'):
                 # 6D => OSC_POSE, 1D => jnt space
-                self.mu_net = TransformerModel(obs_space, cfg.MODEL.TRANSFORMER.DECODER_OUT_DIM)
+                self.mu_net = TransformerModel(
+                    obs_space,
+                    cfg.MODEL.TRANSFORMER.DECODER_OUT_DIM * policy_output_multiplier,
+                )
                 self.num_actions = cfg.MODEL.MAX_LIMBS * cfg.MODEL.TRANSFORMER.DECODER_OUT_DIM
             else:
-                # hard coded it
-                self.mu_net = MLPModel(obs_space, action_space.shape[0])
+                self.mu_net = MLPModel(
+                    obs_space, action_space.shape[0] * policy_output_multiplier
+                )
                 self.num_actions = action_space.shape[0]
         else:
             raise ValueError("[ActorCritic] Unsupported ENV_NAME")
 
-        if cfg.MODEL.ACTION_STD_FIXED:
-            log_std = np.log(cfg.MODEL.ACTION_STD)
-            self.log_std = nn.Parameter(
-                log_std * torch.ones(1, self.num_actions), requires_grad=False,
-            )
-        else:
-            self.log_std = nn.Parameter(torch.zeros(1, self.num_actions))
+        if self.action_distribution == "gaussian":
+            if cfg.MODEL.ACTION_STD_FIXED:
+                log_std = np.log(cfg.MODEL.ACTION_STD)
+                self.log_std = nn.Parameter(
+                    log_std * torch.ones(1, self.num_actions), requires_grad=False,
+                )
+            else:
+                self.log_std = nn.Parameter(torch.zeros(1, self.num_actions))
 
     def forward(self, obs, act=None, return_attention=False, dropout_mask_v=None, dropout_mask_mu=None, unimal_ids=None, compute_val=True):
                 
@@ -728,13 +801,30 @@ class ActorCritic(nn.Module):
         else:
             val, v_attention_maps, dropout_mask_v = 0., None, 0.
 
-        mu, mu_attention_maps, dropout_mask_mu = self.mu_net(
+        policy_output, mu_attention_maps, dropout_mask_mu = self.mu_net(
             obs, obs_mask, obs_env, obs_cm_mask, obs_context, morphology_info, 
             return_attention=return_attention, dropout_mask=dropout_mask_mu, 
             unimal_ids=unimal_ids, 
         )
-        std = torch.exp(self.log_std)
-        pi = Normal(mu, std)
+        if self.action_distribution == "gaussian":
+            std = torch.exp(self.log_std)
+            pi = Normal(policy_output, std)
+        else:
+            if cfg.MODEL.TYPE in ('transformer', 'gnn'):
+                per_node_dim = cfg.MODEL.TRANSFORMER.DECODER_OUT_DIM
+                beta_params = policy_output.reshape(
+                    batch_size, self.seq_len, 2, per_node_dim
+                )
+                alpha_raw = beta_params[:, :, 0, :].reshape(batch_size, -1)
+                beta_raw = beta_params[:, :, 1, :].reshape(batch_size, -1)
+            else:
+                alpha_raw, beta_raw = torch.chunk(policy_output, 2, dim=-1)
+            minimum = float(cfg.MODEL.BETA_MIN_CONCENTRATION)
+            if minimum < 1.0:
+                raise ValueError("MODEL.BETA_MIN_CONCENTRATION must be at least 1.0")
+            alpha = minimum + F.softplus(alpha_raw)
+            beta = minimum + F.softplus(beta_raw)
+            pi = ScaledBeta(alpha, beta)
 
         if act is not None:
             # ------------------------------------------------------------------
@@ -784,4 +874,3 @@ class Agent:
     def get_value(self, obs, dropout_mask_v=None, dropout_mask_mu=None, unimal_ids=None):
         val, _, _, _, _, _ = self.ac(obs, dropout_mask_v=dropout_mask_v, dropout_mask_mu=dropout_mask_mu, unimal_ids=unimal_ids)
         return val
-

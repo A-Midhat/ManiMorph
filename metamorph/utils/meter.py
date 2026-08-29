@@ -16,6 +16,8 @@ class AgentMeter:
         self.mean_ep_len = []
         # list to store historical windowed mean success rate
         self.mean_success = []
+        self.mean_ever_success = []
+        self.mean_ever_confirmed_success = []
         # lists to store historical min/max/median rewards (windowed)
         self.mean_min_rew = []
         self.mean_max_rew = []
@@ -30,7 +32,17 @@ class AgentMeter:
         self.ep_len_ema = -1
         # for robosuite envs
         self.ep_success = deque(maxlen=10)
+        self.ep_ever_success = deque(maxlen=10)
+        self.ep_ever_confirmed_success = deque(maxlen=10)
+        self.success_ema = None
         self.success_history = []
+        self.raw_terminal_success_history = []
+        self.confirmed_success_history = []
+        self.ever_success_history = []
+        self.ever_confirmed_success_history = []
+        self.first_success_step_history = []
+        self.max_success_streak_history = []
+        self.terminal_reason_counts = defaultdict(int)
         self.total_success = 0
         self.first_success_iter = None 
         # stores original config index (Populated by TrainMeter)
@@ -63,13 +75,42 @@ class AgentMeter:
 
             # Add success flag if present in episode info
             if "success" in episode_info:
-                   succ = bool(episode_info["success"])
-                   self.ep_success.append(succ) # moving avg 
-                   self.success_history.append(succ) # full 
-                   if succ:
-                      self.total_success += 1
-                      if self.first_success_iter is None:
-                          self.first_success_iter = cur_iter
+                succ = bool(episode_info["success"])
+                self.ep_success.append(succ)
+                self.success_history.append(succ)
+                if self.success_ema is None:
+                    self.success_ema = float(succ)
+                else:
+                    alpha = cfg.TASK_SAMPLING.EMA_ALPHA
+                    self.success_ema = (
+                        alpha * float(succ) + (1 - alpha) * self.success_ema
+                    )
+                if succ:
+                    self.total_success += 1
+                    if self.first_success_iter is None:
+                        self.first_success_iter = cur_iter
+                self.raw_terminal_success_history.append(
+                    bool(episode_info.get("raw_success", succ))
+                )
+                self.confirmed_success_history.append(
+                    bool(episode_info.get("confirmed_success", succ))
+                )
+                ever_success = bool(episode_info.get("ever_success", succ))
+                ever_confirmed_success = bool(
+                    episode_info.get("ever_confirmed_success", succ)
+                )
+                self.ep_ever_success.append(ever_success)
+                self.ep_ever_confirmed_success.append(ever_confirmed_success)
+                self.ever_success_history.append(ever_success)
+                self.ever_confirmed_success_history.append(ever_confirmed_success)
+                self.first_success_step_history.append(
+                    episode_info.get("first_success_step")
+                )
+                self.max_success_streak_history.append(
+                    int(episode_info.get("max_success_streak", int(succ)))
+                )
+                terminal_reason = episode_info.get("terminal_reason", "unknown")
+                self.terminal_reason_counts[terminal_reason] += 1
             # Add other reward components
             for rew_type, rew_value in episode_info.items():
                 if rew_type.startswith("__reward__") and rew_type != "reward":
@@ -103,6 +144,14 @@ class AgentMeter:
         # Calculate mean success rate and append to its list
         if self.ep_success:
             self.mean_success.append(round(float(np.mean(self.ep_success)), 3))
+        if self.ep_ever_success:
+            self.mean_ever_success.append(
+                round(float(np.mean(self.ep_ever_success)), 3)
+            )
+        if self.ep_ever_confirmed_success:
+            self.mean_ever_confirmed_success.append(
+                round(float(np.mean(self.ep_ever_confirmed_success)), 3)
+            )
         # Calculate min/max/median rewards and append to their lists
         if self.ep_rew["reward"]: # Ensure there are rewards to calculate stats on
             self.mean_min_rew.append(round(np.min(list(self.ep_rew["reward"])), 2))
@@ -165,6 +214,20 @@ class AgentMeter:
             "ep_len": list(self.mean_ep_len),
             # Include success rate history
             "success_rate": list(self.mean_success),
+            "ever_success_rate": list(self.mean_ever_success),
+            "ever_confirmed_success_rate": list(
+                self.mean_ever_confirmed_success
+            ),
+            "success_ema": self.success_ema,
+            "raw_terminal_success": list(self.raw_terminal_success_history),
+            "confirmed_success": list(self.confirmed_success_history),
+            "ever_success": list(self.ever_success_history),
+            "ever_confirmed_success": list(
+                self.ever_confirmed_success_history
+            ),
+            "first_success_step": list(self.first_success_step_history),
+            "max_success_streak": list(self.max_success_streak_history),
+            "terminal_reason_counts": dict(self.terminal_reason_counts),
             "min_reward": list(self.mean_min_rew),
             "max_reward": list(self.mean_max_rew),
             "median_reward": list(self.mean_median_rew),
@@ -194,6 +257,8 @@ class TrainMeter:
         self.overall_mean_ep_len = []
         # list for overall mean success rate history
         self.overall_mean_success_rate = []
+        self.overall_mean_ever_success_rate = []
+        self.overall_mean_ever_confirmed_success_rate = []
         # lists for overall min/max/median rewards history
         self.overall_mean_min_rew = []
         self.overall_mean_max_rew = []
@@ -210,7 +275,9 @@ class TrainMeter:
         # MR-MT: Per-task aggregated statistics
         self.per_task_stats = defaultdict(lambda: {
             "reward": [], # History of mean rewards for this task (across all morphs)
-            "success_rate": [] # History of mean success rates for this task (across all morphs)
+            "success_rate": [], # History of terminal success rates
+            "ever_success_rate": [],
+            "ever_confirmed_success_rate": [],
         })
         self.morph_name2cfg_idx_map = {}
 
@@ -274,6 +341,14 @@ class TrainMeter:
         latest_metric_means = [m.mean_metric[-1] for m in active_meters if m.mean_metric]
         latest_ep_len_means = [m.mean_ep_len[-1] for m in active_meters if m.mean_ep_len]
         latest_success_rate_means = [m.mean_success[-1] for m in active_meters if m.mean_success] # Collect latest mean success rate from each agent that has data
+        latest_ever_success_rate_means = [
+            m.mean_ever_success[-1] for m in active_meters if m.mean_ever_success
+        ]
+        latest_ever_confirmed_success_rate_means = [
+            m.mean_ever_confirmed_success[-1]
+            for m in active_meters
+            if m.mean_ever_confirmed_success
+        ]
         latest_min_rew_means = [m.mean_min_rew[-1] for m in active_meters if m.mean_min_rew]
         latest_max_rew_means = [m.mean_max_rew[-1] for m in active_meters if m.mean_max_rew]
         latest_median_rew_means = [m.mean_median_rew[-1] for m in active_meters if m.mean_median_rew]
@@ -291,6 +366,14 @@ class TrainMeter:
             self.overall_mean_ep_len.append(round(np.mean(latest_ep_len_means), 2))
         if latest_success_rate_means:
             self.overall_mean_success_rate.append(round(np.mean(latest_success_rate_means), 3)) 
+        if latest_ever_success_rate_means:
+            self.overall_mean_ever_success_rate.append(
+                round(np.mean(latest_ever_success_rate_means), 3)
+            )
+        if latest_ever_confirmed_success_rate_means:
+            self.overall_mean_ever_confirmed_success_rate.append(
+                round(np.mean(latest_ever_confirmed_success_rate_means), 3)
+            )
         if latest_min_rew_means:
             self.overall_mean_min_rew.append(round(np.mean(latest_min_rew_means), 2)) 
         if latest_max_rew_means:
@@ -316,6 +399,24 @@ class TrainMeter:
             task_success_rates = [m.mean_success[-1] for m in task_agent_meters if m.mean_success]
             if task_success_rates:
                 self.per_task_stats[task_name]["success_rate"].append(round(np.mean(task_success_rates), 3))
+            task_ever_success_rates = [
+                m.mean_ever_success[-1]
+                for m in task_agent_meters
+                if m.mean_ever_success
+            ]
+            if task_ever_success_rates:
+                self.per_task_stats[task_name]["ever_success_rate"].append(
+                    round(np.mean(task_ever_success_rates), 3)
+                )
+            task_ever_confirmed_success_rates = [
+                m.mean_ever_confirmed_success[-1]
+                for m in task_agent_meters
+                if m.mean_ever_confirmed_success
+            ]
+            if task_ever_confirmed_success_rates:
+                self.per_task_stats[task_name][
+                    "ever_confirmed_success_rate"
+                ].append(round(np.mean(task_ever_confirmed_success_rates), 3))
 
         # Calculate overall mean for reward components across active meters
         reward_component_types = set()
@@ -396,16 +497,20 @@ class TrainMeter:
             "ep_len": list(self.overall_mean_ep_len),
             # Include overall success rate history
             "success_rate": list(self.overall_mean_success_rate),
+            "ever_success_rate": list(self.overall_mean_ever_success_rate),
+            "ever_confirmed_success_rate": list(
+                self.overall_mean_ever_confirmed_success_rate
+            ),
             "min_reward": list(self.overall_mean_min_rew),
             "max_reward": list(self.overall_mean_max_rew),
             "median_reward": list(self.overall_mean_median_rew),
         }
         
         # New: Include per-task aggregated statistics
-        stats["per_task_stats"] = {task_name: 
-                                   {"reward": s["reward"], 
-                                    "success_rate": s["success_rate"]} 
-                                    for task_name, s in self.per_task_stats.items()}
+        stats["per_task_stats"] = {
+            task_name: {key: list(values) for key, values in task_stats.items()}
+            for task_name, task_stats in self.per_task_stats.items()
+        }
         # Include other training stats not specific to a morphology (e.g., loss values)
         stats["__env__"].update(dict(self.train_stats))
 
@@ -413,4 +518,3 @@ class TrainMeter:
         stats["morph_name2cfg_idx_map"] = dict(self.morph_name2cfg_idx_map)
 
         return stats
-

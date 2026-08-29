@@ -13,6 +13,7 @@ from metamorph.utils import file as fu
 from metamorph.utils import model as mu
 from metamorph.utils import optimizer as ou
 from metamorph.utils.meter import TrainMeter
+from metamorph.utils.task_sampling import compute_pair_probabilities
 from metamorph.algos.ppo.model import symlog, symexp
 
 import wandb
@@ -102,6 +103,7 @@ class PPO:
         # ----------------------
 
         # Get the param name for log_std term, can vary depending on arch
+        self.log_std_param = None
         for name, param in self.actor_critic.state_dict().items():
             if "log_std" in name:
                 self.log_std_param = name
@@ -215,6 +217,22 @@ class PPO:
                     # mean success rate per morph(agent)
                     if agent_meter.mean_success:
                         self.log_metric({f"Agent/{agent_name}/Success":agent_meter.mean_success[-1]}, env_step)
+                    if agent_meter.mean_ever_success:
+                        self.log_metric(
+                            {
+                                f"Agent/{agent_name}/Ever_Success":
+                                agent_meter.mean_ever_success[-1]
+                            },
+                            env_step,
+                        )
+                    if agent_meter.mean_ever_confirmed_success:
+                        self.log_metric(
+                            {
+                                f"Agent/{agent_name}/Ever_Confirmed_Success":
+                                agent_meter.mean_ever_confirmed_success[-1]
+                            },
+                            env_step,
+                        )
                     # min/max/median rewards per morph 
                     # No need for this now (console log is enough)
                                         # console log is enough for these, but if we want to log them too:
@@ -231,6 +249,22 @@ class PPO:
                     self.log_metric({f"Task_Metrics/{task_name}/Mean_Reward": stats["reward"][-1]}, env_step)
                 if stats["success_rate"]:
                     self.log_metric({f"Task_Metrics/{task_name}/Mean_Success_Rate": stats["success_rate"][-1]}, env_step)
+                if stats["ever_success_rate"]:
+                    self.log_metric(
+                        {
+                            f"Task_Metrics/{task_name}/Mean_Ever_Success_Rate":
+                            stats["ever_success_rate"][-1]
+                        },
+                        env_step,
+                    )
+                if stats["ever_confirmed_success_rate"]:
+                    self.log_metric(
+                        {
+                            f"Task_Metrics/{task_name}/Mean_Ever_Confirmed_Success_Rate":
+                            stats["ever_confirmed_success_rate"][-1]
+                        },
+                        env_step,
+                    )
 
             # PickPlace curriculum advancement
             if cfg.ROBOSUITE.PICKPLACE_CURRICULUM:
@@ -243,7 +277,29 @@ class PPO:
                 self.log_metric({"Reward": cur_rew}, self.env_steps_done(cur_iter))
             
             if self.train_meter.overall_mean_success_rate:
-                    self.log_metric({"Overall/Success": self.train_meter.overall_mean_success_rate[-1]}, env_step)
+                self.log_metric(
+                    {
+                        "Overall/Success":
+                        self.train_meter.overall_mean_success_rate[-1]
+                    },
+                    env_step,
+                )
+            if self.train_meter.overall_mean_ever_success_rate:
+                self.log_metric(
+                    {
+                        "Overall/Ever_Success":
+                        self.train_meter.overall_mean_ever_success_rate[-1]
+                    },
+                    env_step,
+                )
+            if self.train_meter.overall_mean_ever_confirmed_success_rate:
+                self.log_metric(
+                    {
+                        "Overall/Ever_Confirmed_Success":
+                        self.train_meter.overall_mean_ever_confirmed_success_rate[-1]
+                    },
+                    env_step,
+                )
 
             if cur_iter >= 0 and cur_iter % cfg.LOG_PERIOD == 0 and cfg.LOG_PERIOD > 0:
                 self._log_stats(cur_iter)
@@ -278,7 +334,7 @@ class PPO:
             for j, batch in enumerate(batch_sampler):
                 # Convert training pair ID from batch to unique task ID
                 task_ids_for_model = task_id_map[batch['unimal_ids']]
-                val, _, logp, ent, _, _ = self.actor_critic(
+                val, pi, logp, ent, _, _ = self.actor_critic(
                     batch["obs"],
                     batch["act"],
                     dropout_mask_v=batch['dropout_mask_v'],
@@ -330,8 +386,7 @@ class PPO:
                 loss.backward()
 
                 norm = nn.utils.clip_grad_norm_(self.actor_critic.parameters(), cfg.PPO.MAX_GRAD_NORM)
-                log_std = self.actor_critic.state_dict()[self.log_std_param].cpu().numpy()[0]
-                std = np.mean(np.exp(log_std))
+                std = float(pi.stddev.detach().mean().cpu())
 
                 self.log_metric({
                     "approx_kl": approx_kl,
@@ -551,6 +606,65 @@ class PPO:
         return returns
 
     def save_sampled_agent_seq(self, cur_iter):
+        if cfg.ENV_NAME == "Robosuite-v0":
+            strategy = cfg.ENV.TASK_SAMPLING
+            if strategy == "uniform_random_strategy":
+                return
+
+            pair_names = []
+            for robot, task in zip(
+                cfg.ROBOSUITE.TRAINING_MORPHOLOGIES,
+                cfg.ROBOSUITE.ENV_NAMES,
+            ):
+                robot_names = robot if isinstance(robot, (list, tuple)) else [robot]
+                pair_names.append("_".join(robot_names) + f"_{task}")
+
+            meters_by_index = {}
+            for name, pair_index in self.train_meter.morph_name2cfg_idx_map.items():
+                if name in self.train_meter.agent_meters:
+                    meters_by_index[int(pair_index)] = self.train_meter.agent_meters[name]
+
+            probabilities, diagnostics = compute_pair_probabilities(
+                strategy,
+                len(pair_names),
+                meters_by_index,
+                horizon=int(cfg.ROBOSUITE.ENV_ARGS.horizon),
+                probability_exponent=float(cfg.TASK_SAMPLING.PROB_ALPHA),
+                warmup_episodes_per_pair=int(
+                    cfg.TASK_SAMPLING.WARMUP_EPISODES_PER_PAIR
+                ),
+                uniform_mix=float(cfg.TASK_SAMPLING.UNIFORM_MIX),
+                success_epsilon=float(cfg.TASK_SAMPLING.SUCCESS_EPSILON),
+                max_weight_ratio=float(cfg.TASK_SAMPLING.MAX_WEIGHT_RATIO),
+            )
+            sampling_state = {
+                "version": 1,
+                "generation": int(cur_iter),
+                "strategy": strategy,
+                "pair_names": pair_names,
+                "probabilities": probabilities.tolist(),
+                "diagnostics": diagnostics,
+            }
+            path = os.path.join(cfg.OUT_DIR, "sampling.json")
+            fu.save_json_atomic(sampling_state, path)
+
+            metrics = {
+                f"Sampling/Probability/{name}": float(probability)
+                for name, probability in zip(pair_names, probabilities)
+            }
+            for name, episode_length in zip(
+                pair_names, diagnostics.get("episode_length_ema", [])
+            ):
+                metrics[f"Sampling/EpisodeLengthEMA/{name}"] = float(
+                    episode_length
+                )
+            for name, success_ema in zip(
+                pair_names, diagnostics.get("success_ema", [])
+            ):
+                metrics[f"Sampling/SuccessEMA/{name}"] = float(success_ema)
+            self.log_metric(metrics, self.env_steps_done(cur_iter))
+            return
+
         num_agents = len(cfg.ENV.WALKERS)
         if num_agents <= 1:
             return

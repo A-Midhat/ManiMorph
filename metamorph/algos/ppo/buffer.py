@@ -86,7 +86,7 @@ class Buffer(object):
         """
         gamma, gae_lambda = cfg.PPO.GAMMA, cfg.PPO.GAE_LAMBDA
         # val: (T+1, P, 1), self.val: (T, P, 1) next_value: (P, 1)
-        val = torch.cat((self.val.squeeze(), next_value.t())).unsqueeze(2)
+        val = torch.cat((self.val.squeeze(-1), next_value.t()), dim=0).unsqueeze(2)
 
         if cfg.PPO.USE_SYMLOG_CRITIC:
             # Critic outputs are in symlog space; convert to original for GAE

@@ -3,6 +3,7 @@ import math
 import os
 import pickle
 import re
+import tempfile
 
 import yaml
 
@@ -26,6 +27,21 @@ def get_files(_dir, reg_str, sort=False, sort_type=None):
 def save_json(data, path):
     with open(path, "w") as f:
         json.dump(data, f, indent=2)
+
+
+def save_json_atomic(data, path):
+    """Write JSON by atomic replacement so worker processes never see a partial file."""
+    directory = os.path.dirname(os.path.abspath(path))
+    fd, temporary_path = tempfile.mkstemp(prefix=".sampling-", suffix=".json", dir=directory)
+    try:
+        with os.fdopen(fd, "w") as handle:
+            json.dump(data, handle, indent=2)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary_path, path)
+    finally:
+        if os.path.exists(temporary_path):
+            os.unlink(temporary_path)
 
 
 def load_json(path):

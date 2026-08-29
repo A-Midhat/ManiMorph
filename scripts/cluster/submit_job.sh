@@ -25,9 +25,14 @@ CONFIG_FILE=${1:-}
 SEED=${2:-}
 CONTROLLER=${3:-}
 RUN_ID=${4:-${MANIMORPH_CAMPAIGN:-}}
+CONFIG_OVERRIDES=("${@:5}")
 
 if [ -z "$CONFIG_FILE" ] || [ -z "$SEED" ] || [ -z "$CONTROLLER" ] || [ -z "$RUN_ID" ]; then
-    echo "Usage: sbatch submit_job.sh <config.yaml> <seed> <osc|jnt> <run-id>" >&2
+    echo "Usage: sbatch submit_job.sh <config.yaml> <seed> <osc|jnt> <run-id> [KEY VALUE ...]" >&2
+    exit 1
+fi
+if [ $(( ${#CONFIG_OVERRIDES[@]} % 2 )) -ne 0 ]; then
+    echo "Config overrides must be KEY VALUE pairs" >&2
     exit 1
 fi
 if [ ! -f "$CONFIG_FILE" ]; then
@@ -148,6 +153,9 @@ cp "$CONFIG_FILE" "$OUT_DIR/source_config.yaml"
     echo "cuda_visible_devices=${CUDA_VISIBLE_DEVICES:-unknown}"
     echo "started_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     echo "command=$0 $*"
+    printf 'config_overrides='
+    printf '%q ' "${CONFIG_OVERRIDES[@]}"
+    printf '\n'
 } > "$OUT_DIR/provenance.env"
 git status --short --branch > "$OUT_DIR/git_status.txt"
 
@@ -162,6 +170,8 @@ if [ "$WANDB_MODE_REQUEST" = "online" ]; then
     fi
     echo "W&B compute-node network path verified"
 fi
+# The verified environment path is runtime-configured.
+# shellcheck disable=SC1091
 source "$VENV_DIR/bin/activate"
 
 export MUJOCO_GL=osmesa
@@ -190,6 +200,7 @@ export WANDB_ENTITY="$WANDB_ENTITY_REQUEST"
 EXTRA_OPTS=(
     LOGGING.PROJECT "$WANDB_PROJECT_REQUEST"
     LOGGING.ENTITY "$WANDB_ENTITY_REQUEST"
+    "${CONFIG_OVERRIDES[@]}"
 )
 case "$WANDB_MODE_REQUEST" in
     disabled)

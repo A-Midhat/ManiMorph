@@ -364,7 +364,11 @@ def set_ob_rms(venv, ob_rms):
 class TimeLimitMask(gym.Wrapper):
     def step(self, action):
         obs, rew, done, info = self.env.step(action)
-        if done and self.env._max_episode_steps == self.env._elapsed_steps:
+        if (
+            done
+            and self.env._max_episode_steps == self.env._elapsed_steps
+            and info.get("terminal_reason") != "success"
+        ):
             info["timeout"] = True
         return obs, rew, done, info
     def reset(self, **kwargs):
@@ -412,4 +416,3 @@ class RecordEpisodeStatistics(gym.Wrapper):
             self.episode_return = 0.0
             self.episode_length = 0
         return observation, reward, done, info
-

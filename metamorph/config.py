@@ -108,6 +108,11 @@ _C.ROBOSUITE.PICKPLACE_CURRICULUM_MIN_ITERS = 200 # min iters before advancing
 _C.ROBOSUITE.PICKPLACE_LENIENT_RADIUS = 0.15     # Stage 2: success if within this dist
 _C.ROBOSUITE.PICKPLACE_DROP_HEIGHT = 0.10         # Stage 1: min lift height before release
 
+# Optional success termination. Disabled to preserve the historical protocol.
+_C.ROBOSUITE.TERMINATE_ON_SUCCESS = False
+_C.ROBOSUITE.SUCCESS_HOLD_STEPS = 5
+_C.ROBOSUITE.SUCCESS_TERMINATION_TASKS = ["Door", "Wipe", "Lift"]
+
 _C.ROBOSUITE.OBJECTS = CN()
 _C.ROBOSUITE.OBJECTS.CUBE_SCALE = 1.0 # FOR CUSTOM ENV
 _C.ROBOSUITE.OBJECTS.CUBE_FRICTION = None # (Sliding, Torsional, Rolling) (0.5 to 1.2, 0.005, 0.0001)
@@ -431,10 +436,27 @@ _C.TASK_SAMPLING.PROB_ALPHA = 1.0
 
 _C.TASK_SAMPLING.AVG_TYPE = "ema"
 
+# Minimum completed episodes per robot-task pair before adaptive sampling.
+_C.TASK_SAMPLING.WARMUP_EPISODES_PER_PAIR = 10
+
+# Mix adaptive probabilities with uniform sampling to prevent starvation.
+_C.TASK_SAMPLING.UNIFORM_MIX = 0.2
+
+# Numerical floor for success-deficit weights.
+_C.TASK_SAMPLING.SUCCESS_EPSILON = 0.05
+
+# Cap the largest adaptive weight relative to the smallest.
+_C.TASK_SAMPLING.MAX_WEIGHT_RATIO = 4.0
+
 # --------------------------------------------------------------------------- #
 # Model Options
 # --------------------------------------------------------------------------- #
 _C.MODEL = CN()
+
+# Stochastic policy family. "gaussian" preserves the historical behavior;
+# "beta" produces actions directly in [-1, 1].
+_C.MODEL.ACTION_DISTRIBUTION = "gaussian"
+_C.MODEL.BETA_MIN_CONCENTRATION = 1.0
 
 # Type of actor critic model: ActorCritic
 _C.MODEL.ACTOR_CRITIC = "ActorCritic"
@@ -583,6 +605,8 @@ _C.MODEL.TRANSFORMER.HN_CONTEXT_LAYER_NUM = 1
 _C.MODEL.TRANSFORMER.USE_HN_TASK = False
  # Options: "avg_nodes", "all_nodes", "object_only"
 _C.MODEL.TRANSFORMER.FILM_CONTEXT_MODE = "avg_nodes"
+_C.MODEL.TRANSFORMER.FILM_OUTPUT_ACTIVATION = "relu"
+_C.MODEL.TRANSFORMER.FILM_IDENTITY_INIT = False
 # whether to use context to generate fixed attention weights
 _C.MODEL.TRANSFORMER.FIX_ATTENTION = False
 _C.MODEL.TRANSFORMER.CONTEXT_LAYER = 3

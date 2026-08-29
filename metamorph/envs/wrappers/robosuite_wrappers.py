@@ -14,6 +14,7 @@ import os
 from metamorph.utils import swat 
 # from metamorph.utils import mjpy 
 from metamorph.utils import file as fu
+from metamorph.utils.task_sampling import ADAPTIVE_STRATEGIES, validate_sampling_state
 
 from metamorph.config import cfg 
 from metamorph.config import get_list_cfg
@@ -557,6 +558,23 @@ def register_custom_environments():
 # ---------------------------------------------------------
 # -----------------Base Wrapper----------------------------
 # ---------------------------------------------------------
+class ConsecutiveSuccessTracker:
+    """Confirm a task predicate only after it remains true for several steps."""
+
+    def __init__(self, hold_steps):
+        if int(hold_steps) < 1:
+            raise ValueError("SUCCESS_HOLD_STEPS must be at least 1")
+        self.hold_steps = int(hold_steps)
+        self.streak = 0
+
+    def reset(self):
+        self.streak = 0
+
+    def update(self, raw_success):
+        self.streak = self.streak + 1 if bool(raw_success) else 0
+        return self.streak >= self.hold_steps
+
+
 class RobosuiteEnvWrapper(gym.Env):
     """Making robosuite Env compatible with gym.Env"""
     metadata = {"render.modes": ["human", "rgb_array"]}
@@ -652,6 +670,13 @@ class RobosuiteEnvWrapper(gym.Env):
                 got {self.total_action_dim} and {self.action_space.shape[0]}")
         
         self._elapsed_steps = 0 
+        self._success_tracker = ConsecutiveSuccessTracker(
+            cfg.ROBOSUITE.SUCCESS_HOLD_STEPS
+        )
+        self._episode_ever_success = False
+        self._episode_ever_confirmed_success = False
+        self._episode_first_success_step = None
+        self._episode_max_success_streak = 0
         self.sim = self.env.sim # We will use this for the next wrappers 
         
         self.closed = False
@@ -933,10 +958,53 @@ class RobosuiteEnvWrapper(gym.Env):
         else:
             info["success"] = self.env._check_success()  # returns np.false_ or np.true_
 
+        raw_success = bool(info["success"])
+        confirmed_success = self._success_tracker.update(raw_success)
+        self._episode_ever_success = self._episode_ever_success or raw_success
+        self._episode_ever_confirmed_success = (
+            self._episode_ever_confirmed_success or confirmed_success
+        )
+        if raw_success and self._episode_first_success_step is None:
+            self._episode_first_success_step = self._elapsed_steps
+        self._episode_max_success_streak = max(
+            self._episode_max_success_streak,
+            self._success_tracker.streak,
+        )
+        info["raw_success"] = raw_success
+        info["confirmed_success"] = bool(confirmed_success)
+        info["success_streak"] = self._success_tracker.streak
+
+        termination_enabled = (
+            cfg.ROBOSUITE.TERMINATE_ON_SUCCESS
+            and self.env_name in cfg.ROBOSUITE.SUCCESS_TERMINATION_TASKS
+        )
+        if termination_enabled:
+            info["success"] = bool(confirmed_success)
+            if confirmed_success:
+                done = True
+                info["terminal_reason"] = "success"
+            elif done:
+                info["terminal_reason"] = "horizon"
+
         if done:
             #For RecordEpisodeStatistics wrapper
             info.setdefault("episode", {})
             info["episode"]["success"] = bool(info["success"])
+            info["episode"]["raw_success"] = raw_success
+            info["episode"]["confirmed_success"] = bool(confirmed_success)
+            info["episode"]["ever_success"] = self._episode_ever_success
+            info["episode"]["ever_confirmed_success"] = (
+                self._episode_ever_confirmed_success
+            )
+            info["episode"]["first_success_step"] = (
+                self._episode_first_success_step
+            )
+            info["episode"]["max_success_streak"] = (
+                self._episode_max_success_streak
+            )
+            info["episode"]["terminal_reason"] = info.get(
+                "terminal_reason", "horizon"
+            )
 
         return processed_obs, reward, done, info
     
@@ -966,6 +1034,11 @@ class RobosuiteEnvWrapper(gym.Env):
         self.metadata["robots_metadata_list"] = self.metadata_per_robot
 
         self._elapsed_steps = 0
+        self._success_tracker.reset()
+        self._episode_ever_success = False
+        self._episode_ever_confirmed_success = False
+        self._episode_first_success_step = None
+        self._episode_max_success_streak = 0
         self._pickplace_was_lifted = False
 
         # Load curriculum stage on each reset (pick up advances from training loop)
@@ -2504,6 +2577,10 @@ class RobosuiteSampleWrapper(gym.Wrapper):
         # State for sampling sequence
         self._sampling_sequence = None
         self._sequence_episode_idx = 0 # Tracks current position in the sequence for this worker
+        self._sampling_probabilities = None
+        self._sampling_file_mtime_ns = None
+        self._sampling_generation = None
+        self.np_random, _ = gym.utils.seeding.np_random(cfg.RNG_SEED + worker_rank)
 
         # The observation and action spaces will come from the currently active env stack,
         # but we need to define them after the first environment is created on reset.
@@ -2527,45 +2604,43 @@ class RobosuiteSampleWrapper(gym.Wrapper):
 
 
     def _load_sampling_sequence(self):
-        """Loads or reloads the sampling sequence from sampling.json."""
+        """Load a new adaptive sampling state without consuming partial writes."""
         sampling_file_path = os.path.join(cfg.OUT_DIR, "sampling.json")
         try:
-            full_sequence = fu.load_json(sampling_file_path)
+            mtime_ns = os.stat(sampling_file_path).st_mtime_ns
+            if mtime_ns == self._sampling_file_mtime_ns:
+                return
+            state = fu.load_json(sampling_file_path)
 
-            if not full_sequence:
-                 print(f"[RobosuiteSampleWrapper] Warning: Sampling sequence file is empty: {sampling_file_path}. Sampling randomly.")
-                 # Fallback to random sampling if file is empty
-                 self._sampling_sequence = [np.random.randint(len(self.all_morphology_configs)) for _ in range(1000)] # Create a dummy random sequence
+            if isinstance(state, dict):
+                expected_pair_names = [
+                    "_".join(config["robot_names"]) + f"_{config['env_name']}"
+                    for config in self.all_morphology_configs
+                ]
+                if state.get("pair_names") != expected_pair_names:
+                    raise ValueError(
+                        "sampling pair order does not match the active RoboSuite config"
+                    )
+                self._sampling_probabilities = validate_sampling_state(
+                    state, len(self.all_morphology_configs)
+                )
+                self._sampling_generation = state.get("generation")
+                self._sampling_sequence = None
+            elif isinstance(state, list):
+                # Backward compatibility with the historical pre-sampled list.
+                self._sampling_sequence = state[self.worker_rank :: self.num_workers]
+                self._sequence_episode_idx = 0
+                self._sampling_probabilities = None
             else:
-                 # Divide the full sequence into chunks, one for each worker.
-                 # PPO trainer should write a sequence long enough and divisible by num_workers.
-                 # Need to handle potential index errors if not divisible or too short.
-                 total_sequence_len = len(full_sequence)
-                #  chunk_size = total_sequence_len // self.num_workers
-                 start_idx = self.worker_rank * chunk_size
-                 end_idx = start_idx + chunk_size if self.worker_rank < self.num_workers - 1 else total_sequence_len # Ensure last worker gets remaining
-
-                 if start_idx >= total_sequence_len:
-                     print(f"[RobosuiteSampleWrapper] Warning: Worker {self.worker_rank}: Start index ({start_idx}) >= total sequence len ({total_sequence_len}). Sequence exhausted? Using empty chunk.")
-                     self._sampling_sequence = [] # Empty chunk
-                 else:
-                    #  self._sampling_sequence = full_sequence[start_idx:end_idx]
-                    self._sampling_sequence = full_sequence[self.worker_rank :: self.num_workers]
-
-                    # print(f"Worker {self.worker_rank}: Loaded chunk {self.worker_rank} (indices {start_idx}-{end_idx-1}) of sampling sequence (total len {total_sequence_len}, chunk size {chunk_size}). Chunk len {len(self._sampling_sequence)}") # Debug
-
-            # Reset sequence index after loading (for this worker's chunk)
-            self._sequence_episode_idx = 0
+                raise ValueError("sampling.json must contain a mapping or list")
+            self._sampling_file_mtime_ns = mtime_ns
 
         except FileNotFoundError:
-            print(f"[RobosuiteSampleWrapper] Warning: Sampling sequence file not found at {sampling_file_path}. Sampling randomly.")
-            # Fallback to random sampling if the file doesn't exist
-            self._sampling_sequence = [np.random.randint(len(self.all_morphology_configs)) for _ in range(1000)] # Create a dummy random sequence
-            self._sequence_episode_idx = 0
+            return
         except Exception as e:
-             print(f"[RobosuiteSampleWrapper] Error loading or processing sampling sequence file: {e}. Sampling randomly.")
-             self._sampling_sequence = [np.random.randint(len(self.all_morphology_configs)) for _ in range(1000)] # Create a dummy random sequence
-             self._sequence_episode_idx = 0
+            raise RuntimeError(
+                f"Invalid adaptive sampling state at {sampling_file_path}: {e}"
+            ) from e
 
     # ------------------------------------------------------------------+
     #  Balanced fallback sampler                                         |
@@ -2578,6 +2653,16 @@ class RobosuiteSampleWrapper(gym.Wrapper):
           assigned something, but the list is shuffled each cycle.
         After the list is exhausted it is regenerated and reshuffled.
         """
+        if cfg.ENV.TASK_SAMPLING in ADAPTIVE_STRATEGIES:
+            self._load_sampling_sequence()
+            if self._sampling_probabilities is not None:
+                return int(
+                    self.np_random.choice(
+                        len(self.all_morphology_configs),
+                        p=self._sampling_probabilities,
+                    )
+                )
+
         if (
             self._sampling_sequence is None
             or self._sequence_episode_idx >= len(self._sampling_sequence)
@@ -2725,10 +2810,7 @@ class RobosuiteSampleWrapper(gym.Wrapper):
         """Sets the seed for this wrapper and passes it down to the inner stack."""
         # Seed the random state used by this wrapper (if any, e.g., for fallback random sampling)
         # Add a np_random attribute to SampleWrapper for random fallback sampling
-        if not hasattr(self, 'np_random') or self.np_random is None:
-            self.np_random, _ = gym.utils.seeding.np_random(seed)
-        else:
-             self.np_random.seed(seed)
+        self.np_random, _ = gym.utils.seeding.np_random(seed)
 
         # Pass the worker-specific seed down to the active inner environment stack's seed method.
         # The inner stack's seed method should then handle seeding its base env and spaces.

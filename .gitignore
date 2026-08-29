@@ -4,6 +4,9 @@ log*/
 .vscode/
 unimals_100
 test*
+!tests/
+tests/*
+!tests/test_v2_rescue_protocol.py
 eval/*
 .venv
 venv
