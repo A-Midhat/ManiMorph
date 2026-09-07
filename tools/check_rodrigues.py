@@ -13,14 +13,21 @@ import torch
 from metamorph.config import cfg
 
 
-def _configure():
+# The depth ladder the Nibi sweep trains. Stacking bugs -- a residual that
+# stops being a residual, a padded slot that leaks once it has been written
+# more than once -- only show up above one block, so the self-check has to walk
+# the same ladder the cluster jobs will.
+DEPTHS = (1, 2, 4, 8, 12)
+
+
+def _configure(blocks):
     cfg.MODEL.MAX_LIMBS = 11
     cfg.MODEL.MAX_JOINTS = 10
     cfg.MODEL.ADD_OBJECT_NODE = True
     cfg.MODEL.LIMB_EMBED_SIZE = 128
     args = cfg.MODEL.TRANSFORMER
     args.USE_RODRIGUES = True
-    args.RODRIGUES_BLOCKS = 2
+    args.RODRIGUES_BLOCKS = blocks
     args.NHEAD = 2
     args.DROPOUT = 0.0
 
@@ -82,7 +89,7 @@ def test_encoder(RodriNetEncoder, obs_mask, parent_index):
 
         n_params = sum(p.numel() for p in encoder.parameters())
         label = source if joint_layer else source + ", layers only"
-        print(f"encoder[{label:>18s}]: shape OK, padding zeroed, "
+        print(f"  encoder[{label:>18s}]: shape OK, padding zeroed, "
               f"all {n_params:,d} params receive gradient")
 
 
@@ -115,16 +122,23 @@ def test_starts_as_transform_composition():
 
 
 def main():
-    _configure()
+    _configure(DEPTHS[0])
     from metamorph.algos.ppo.rodrigues import (
         RodriNetEncoder,
         build_parent_index,
     )
 
+    # Depth-independent: the tree wiring reads `edges`, not the block stack, and
+    # the init-time identity is a property of a single operator.
     _, obs_mask, parent_index = test_parent_index(build_parent_index)
     test_starts_as_transform_composition()
-    test_encoder(RodriNetEncoder, obs_mask, parent_index)
-    print("\nall Rodrigues self-checks passed")
+
+    for blocks in DEPTHS:
+        _configure(blocks)
+        print(f"\nRODRIGUES_BLOCKS = {blocks}")
+        test_encoder(RodriNetEncoder, obs_mask, parent_index)
+
+    print(f"\nall Rodrigues self-checks passed at depths {list(DEPTHS)}")
 
 
 if __name__ == "__main__":

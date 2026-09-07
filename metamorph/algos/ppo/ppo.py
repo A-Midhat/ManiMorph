@@ -26,7 +26,7 @@ from .model import ActorCritic
 from .model import Agent
 
 
-def _init_wandb():
+def _init_wandb(num_params=None):
     """Initialize a run with metadata supplied by the cluster launcher."""
     metadata = {
         "method": os.environ.get("MANIMORPH_METHOD"),
@@ -35,7 +35,17 @@ def _init_wandb():
         "git_commit": os.environ.get("MANIMORPH_GIT_COMMIT"),
         "git_branch": os.environ.get("MANIMORPH_GIT_BRANCH"),
         "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
+        "slurm_array_task_id": os.environ.get("SLURM_ARRAY_TASK_ID"),
         "seed": cfg.RNG_SEED,
+        # Flat sweep coordinates. `dict(cfg)` buries NLAYERS and
+        # RODRIGUES_BLOCKS two levels down, which makes grouping a depth sweep
+        # in the W&B UI awkward; these are the axes the sweep is read along.
+        "sweep_task": os.environ.get("MANIMORPH_TASK"),
+        "sweep_encoder": os.environ.get("MANIMORPH_ENCODER"),
+        "sweep_depth": os.environ.get("MANIMORPH_DEPTH"),
+        # Equal depth does not mean equal capacity across the two encoders, so
+        # a depth comparison is only interpretable next to the parameter count.
+        "num_params": num_params,
     }
     metadata = {key: value for key, value in metadata.items() if value is not None}
     run_config = dict(cfg)
@@ -93,7 +103,7 @@ class PPO:
         # ----------------------
         if hasattr(cfg, "LOGGING") and cfg.LOGGING.get("USE_WANDB", False):
             self.logger_backend = "wandb"
-            self.logger = _init_wandb()
+            self.logger = _init_wandb(num_params=mu.num_params(self.actor_critic))
         else:
             self.logger_backend = "tensorboard"
             #from torch.utils import tensorboard

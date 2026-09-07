@@ -1,0 +1,116 @@
+ENV_NAME: "Robosuite-v0"
+# DEPTH SWEEP arm: Rodrigues-ModuMorph, Panda x Lift
+#
+# Derived from `pilot_modumorph_rodri_lift.yaml` and differing from it in exactly the PPO budget
+# (5x the pairs, 2x the envs, 4x the batch) and W&B logging. The encoder depth
+# below is only a placeholder: scripts/cluster/nibi/submit_depth_sweep.sh always
+# overrides MODEL.TRANSFORMER.RODRIGUES_BLOCKS per array task, so one config serves the
+# whole ladder and the two arms cannot drift apart between depths.
+#
+# 16 envs x 512 timesteps = 8192 samples per rollout against a 4096 batch, so
+# 2 minibatches per epoch where the pilot had 4. That is what the 4x batch buys.
+
+ROBOSUITE:
+  TASK_TYPE: "MR"
+  TRAINING_MORPHOLOGIES: ["Panda"]
+  ENV_NAMES: ["Lift"]
+  CONTROLLERS: ["OSC_POSE"]
+  GRIPPER_TYPES: [null]
+  MAX_OBJECT_STATE_DIM: 50
+
+  PICKPLACE_OBS_TARGET: False
+  PICKPLACE_REWARD_SHAPING: False
+
+  ENV_ARGS:
+    has_renderer: False
+    ignore_done: False
+    has_offscreen_renderer: False
+    use_camera_obs: False
+    control_freq: 20
+    horizon: 500
+    reward_shaping: True
+    reward_scale: 1.0
+
+ENV:
+  KEYS_TO_KEEP: ["object-state", "proprioceptive", "obs_padding_mask", "act_padding_mask", "edges", "context", "SWAT_RE", "traversals"]
+  TASK_SAMPLING: "uniform_random_strategy"
+
+MODEL:
+  TYPE: "transformer"
+  OBS_TYPES: ["proprioceptive", "obs_padding_mask", "act_padding_mask", "edges", "context", "SWAT_RE", "traversals"]
+  # Must stay empty: whitening destroys the cos/sin joint encoding the
+  # Rodrigues operator reads, and the arm expects a matched observation.
+  OBS_TO_NORM: []
+
+  ADD_OBJECT_NODE: True
+  OBJECT_POSE_IN_CONTEXT: True
+  TASK_EMBED_DIM: 0
+  TASK_LATE_FUSION: False
+
+  # Panda: base + 7 arm joints + hand + gripper = 10 nodes, + 1 object node.
+  MAX_LIMBS: 11
+  MAX_JOINTS: 10
+  ACTION_STD_FIXED: False
+
+  # Halved from the pilots' 64 to fit a 10GB MIG slice at BATCH_SIZE 4096.
+  # Depth-12 activations scale with d_model (and with C_L below), and batch 4096
+  # at d_model 64 exhausted a 1g.10gb slice at iteration 0. Both arms carry the
+  # identical value so the comparison stays clean.
+  LIMB_EMBED_SIZE: 32
+
+  TRANSFORMER:
+    NLAYERS: 1
+    NHEAD: 2
+    DIM_FEEDFORWARD: 256
+    DECODER_OUT_DIM: 6
+    DROPOUT: 0.0
+    EXT_MIX: "late"
+    POS_EMBEDDING: "none"
+    SWAT_PE_MODE: "chain"
+    CONTEXT_EMBED_SIZE: 64
+
+    HYPERNET: True
+    FIX_ATTENTION: True
+    USE_SWAT_PE: True
+    USE_SWAT_RE: True
+    HN_EMBED: True
+    HN_DECODER: True
+    USE_HN_TASK: False
+    FILM_CONTEXT_MODE: "avg_nodes"
+
+    USE_RODRIGUES: True
+    RODRIGUES_BLOCKS: 1
+    # C_L * 16 must equal LIMB_EMBED_SIZE (2*16 == 32) so the embedding
+    # bridge stays a pure reshape rather than a learned projection.
+    RODRIGUES_LINK_CHANNELS: 2
+    RODRIGUES_JOINT_CHANNELS: 4
+    # Single robot, so the morphology context is constant and `hn` would
+    # degenerate to `shared`; `slot` gives the per-node kernels the paper uses
+    # and is the honest choice for a one-robot pilot.
+    RODRIGUES_KERNEL_SOURCE: "slot"
+    RODRIGUES_CONJUGATE: True
+    RODRIGUES_SELF_ATTENTION: True
+
+PPO:
+  MAX_STATE_ACTION_PAIRS: 5e6
+  NUM_ENVS: 16
+  TIMESTEPS: 512
+  BATCH_SIZE: 4096
+  KL_TARGET_COEF: 9.0
+  ENTROPY_COEF: 0.01
+  BASE_LR: 0.0003
+
+RNG_SEED: 1409
+DEVICE: "cuda:0"
+LOG_PERIOD: 5
+CHECKPOINT_PERIOD: 100
+
+LOGGING:
+  USE_WANDB: True
+  PROJECT: "manimorph-rodri-depth"
+  # ENTITY is deliberately absent. metamorph/config.py defaults it to None, which
+  # wandb.init reads as "the authenticated user's personal entity" -- the same
+  # arrangement manipulation_rl_benchmarking uses. Naming an org here would send
+  # these runs into the ICRA27 campaign's project.
+
+OUT_DIR: "./output/depth_modumorph_rodri_lift"

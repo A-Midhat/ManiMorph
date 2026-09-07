@@ -1,0 +1,29 @@
+# Runtime environment for NIBI, used by scripts/cluster/nibi/setup_env_nibi.sh.
+#
+# Identical to requirements-cluster.txt except for torch. Nibi's GPUs are H100
+# (compute capability 9.0 / sm_90) and the Alliance build of torch 2.2.0 ships
+# kernels for sm_60 sm_70 sm_75 sm_80 sm_86 only -- so on Nibi it cannot execute
+# a single CUDA kernel ("no kernel image is available for execution on the
+# device"), verified on a GPU node. Narval's A100s are sm_80, which is why the
+# pinned stack works there and requirements-cluster.txt is left alone.
+#
+# 2.3.0 is the LOWEST wheelhouse build that carries sm_90 (2.2.1 does not),
+# so it is the smallest change that makes the stack run here.
+#
+# Do NOT raise this to 2.6 or above without auditing checkpoints first:
+# metamorph/algos/ppo/ppo.py pickles whole nn.Module objects via
+# `torch.save([self.actor_critic, ob_rms], path)` and reads them back with a
+# bare `torch.load`. In torch >= 2.6 `weights_only` defaults to True and every
+# one of those loads raises.
+gym==0.17.1
+lxml==5.3.1
+# MuJoCo 3.3.0 is supplied by the required Alliance module.
+numpy==1.26.4
+pynput==1.8.1
+PyYAML==6.0.2
+python-xlib==0.33
+robosuite==1.4.1
+scipy==1.15.2
+tensorboard==2.19.0
+torch==2.3.0
+wandb==0.27.2
