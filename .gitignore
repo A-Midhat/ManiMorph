@@ -25,11 +25,8 @@ beesy*
 ICRA*
 Inves*
 *.md
-# CLAUDE.md is instructions for working in this repo, not a doc note -- keep
-# it tracked despite the blanket *.md ignore above.
-!CLAUDE.md
 # Local working notes (design rationale, experiment/runbook notes) -- not
-# shared via git.
+# shared via git. CLAUDE.md falls under the blanket *.md rule above too.
 /docs/
 
 output/*
