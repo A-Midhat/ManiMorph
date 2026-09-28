@@ -1,5 +1,8 @@
 *pycache*
 log*/
+# Symlink cluv points at $SCRATCH (or the fake local one from [tool.cluv.local])
+# -- machine-specific, recreated by `cluv init`/`cluv sync` on each host.
+/logs
 
 .vscode/
 unimals_100
