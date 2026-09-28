@@ -101,9 +101,7 @@ requeue = true
 # No Mila cluster entry: we don't have an allocation there.
 # No Killarney/Vulcan entries either: neither is part of the DRAC allocation
 # this project uses, and we have no accounts on them.
-
-[tool.cluv.clusters.tamia]
-sbatch_args = { account = "def-gberseth" }
+# No Tamia entry either: does not work for this project, left out.
 
 [tool.cluv.clusters.rorqual]
 # Two allocations here, same as narval below: cluv submits to both and keeps
