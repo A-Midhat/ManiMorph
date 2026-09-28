@@ -88,7 +88,8 @@ class TransformerEncoder(nn.Module):
 
 class TransformerEncoderLayerResidual(nn.Module):
     def __init__(
-        self, d_model, nhead, dim_feedforward=2048, dropout=0.1, activation="relu", batch_first=False
+        self, d_model, nhead, dim_feedforward=2048, dropout=0.1, activation="relu", batch_first=False,
+        context_dim=None,
     ):
         super(TransformerEncoderLayerResidual, self).__init__()
         self.self_attn = nn.MultiheadAttention(d_model, nhead, dropout=dropout, batch_first=batch_first)
@@ -102,7 +103,23 @@ class TransformerEncoderLayerResidual(nn.Module):
         self.dropout1 = nn.Dropout(dropout)
         self.dropout2 = nn.Dropout(dropout)
 
+        self.ctx_proj = None
         if cfg.MODEL.TRANSFORMER.FIX_ATTENTION:
+            # Under FIX_ATTENTION the queries and keys come from the morphology
+            # context, which is CONTEXT_EMBED_SIZE wide, while this layer is
+            # d_model (= LIMB_EMBED_SIZE) wide. Those are independent config
+            # knobs, so bridge them the way RodriguesSelfAttention already does
+            # (rodrigues.py) rather than assuming they match. Assuming it is what
+            # killed the entire ModuMorph arm of the depth sweep: LIMB_EMBED_SIZE
+            # was halved to 32 to fit a 1g.10gb MIG slice while CONTEXT_EMBED_SIZE
+            # stayed at 64, and every baseline run died in LayerNorm on the first
+            # forward pass. The Rodrigues arm survived only because it projects.
+            #
+            # The projection is built only when the widths genuinely differ, so a
+            # matched config (the 64/64 pilots) keeps its exact parameter set and
+            # its checkpoints stay loadable.
+            if context_dim is not None and context_dim != d_model:
+                self.ctx_proj = nn.Linear(context_dim, d_model)
             self.norm_context = nn.LayerNorm(d_model)
         
         if cfg.MODEL.TRANSFORMER.USE_MORPHOLOGY_INFO_IN_ATTENTION:
@@ -137,6 +154,8 @@ class TransformerEncoderLayerResidual(nn.Module):
 
         if context is not None:
             # fixed attention
+            if self.ctx_proj is not None:
+                context = self.ctx_proj(context)
             context_normed = self.norm_context(context)
             src2, attn_weights = self.self_attn(
                 context_normed, context_normed, src2, attn_mask=src_mask, key_padding_mask=src_key_padding_mask

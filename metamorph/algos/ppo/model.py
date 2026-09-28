@@ -169,6 +169,12 @@ class TransformerModel(nn.Module):
                 self.model_args.NHEAD,
                 self.model_args.DIM_FEEDFORWARD,
                 self.model_args.DROPOUT,
+                # Under FIX_ATTENTION this layer is fed `context_to_base`, which
+                # is CONTEXT_EMBED_SIZE wide rather than LIMB_EMBED_SIZE wide.
+                # Declaring the width lets the layer bridge the two, matching the
+                # `fix_attn_ctx_dim` the Rodrigues encoder is handed below.
+                context_dim=(self.model_args.CONTEXT_EMBED_SIZE
+                             if self.model_args.FIX_ATTENTION else None),
             )
             self.transformer_encoder = TransformerEncoder(
                 encoder_layers, self.model_args.NLAYERS, norm=None,
