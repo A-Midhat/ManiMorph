@@ -235,6 +235,17 @@ if [ -n "${MANIMORPH_MAX_PAIRS:-}" ]; then
     EXTRA_OPTS+=(PPO.MAX_STATE_ACTION_PAIRS "$MANIMORPH_MAX_PAIRS")
 fi
 
+# Capacity override: restores the pilot-scale embedding width instead of the
+# MIG-slice-shrunk 32 baked into configs/sweep/depth_*.yaml. Both widths move
+# together because RodriguesSelfAttention's ctx_proj (rodrigues.py) and
+# TransformerEncoderLayerResidual's ctx_proj (transformer.py) only bridge a
+# mismatch between them -- they do not require one, and the sweep's whole
+# point is comparing the two encoders at matched capacity.
+if [ -n "${MANIMORPH_LIMB_EMBED_SIZE:-}" ]; then
+    EXTRA_OPTS+=(MODEL.LIMB_EMBED_SIZE "$MANIMORPH_LIMB_EMBED_SIZE")
+    EXTRA_OPTS+=(MODEL.TRANSFORMER.CONTEXT_EMBED_SIZE "$MANIMORPH_LIMB_EMBED_SIZE")
+fi
+
 cp "$VENV_DIR/requirements.freeze.txt" "$OUT_DIR/requirements.freeze.txt"
 {
     echo "requested_gres=${MANIMORPH_GRES:-unknown}"

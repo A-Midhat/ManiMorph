@@ -30,6 +30,7 @@ CONCURRENCY="${CONCURRENCY_OVERRIDE:-12}"
 ACCOUNT="${ACCOUNT_OVERRIDE:-def-gberseth_gpu}"
 WANDB_MODE_REQUEST="${WANDB_MODE_OVERRIDE:-online}"
 MAX_PAIRS="${MAX_PAIRS_OVERRIDE:-}"
+LIMB_EMBED_SIZE="${LIMB_EMBED_SIZE_OVERRIDE:-}"
 DRY_RUN=false
 
 usage() {
@@ -43,6 +44,11 @@ Usage: bash scripts/cluster/nibi/launch_depth_sweep.sh [options]
   --seeds LIST          Comma separated, default 1409,2008,3296
   --run-id ID           Campaign identifier; default depth_<utc>_<shortsha>
   --max-pairs N         Override PPO.MAX_STATE_ACTION_PAIRS (timing probes)
+  --limb-embed-size N   Override MODEL.LIMB_EMBED_SIZE and
+                        MODEL.TRANSFORMER.CONTEXT_EMBED_SIZE together, back to
+                        the pilot scale (64) instead of the MIG-slice-shrunk
+                        32 baked into configs/sweep/depth_*.yaml. Needs a
+                        bigger --gres than the 1g.10gb default.
   --time HH:MM:SS       Wall clock, default 8:00:00. Measured worst cell
                         (Door x rodri x d12) is 29.1 s/iter = 4.9 h at 5e6
                         pairs, so 8h leaves margin for contention. There is
@@ -73,6 +79,8 @@ while [ $# -gt 0 ]; do
         --run-id=*)      RUN_ID="${1#*=}"; shift ;;
         --max-pairs)     MAX_PAIRS="${2:?--max-pairs requires a value}"; shift 2 ;;
         --max-pairs=*)   MAX_PAIRS="${1#*=}"; shift ;;
+        --limb-embed-size)   LIMB_EMBED_SIZE="${2:?--limb-embed-size requires a value}"; shift 2 ;;
+        --limb-embed-size=*) LIMB_EMBED_SIZE="${1#*=}"; shift ;;
         --time)          TIME_LIMIT="${2:?--time requires a value}"; shift 2 ;;
         --time=*)        TIME_LIMIT="${1#*=}"; shift ;;
         --gres)          GRES="${2:?--gres requires a value}"; shift 2 ;;
@@ -115,6 +123,10 @@ case "$WANDB_MODE_REQUEST" in
 esac
 if ! [[ "$CONCURRENCY" =~ ^[1-9][0-9]*$ ]]; then
     echo "Concurrency must be a positive integer" >&2
+    exit 1
+fi
+if [ -n "$LIMB_EMBED_SIZE" ] && ! [[ "$LIMB_EMBED_SIZE" =~ ^[1-9][0-9]*$ ]]; then
+    echo "--limb-embed-size must be a positive integer" >&2
     exit 1
 fi
 
@@ -169,6 +181,7 @@ echo "Time:          $TIME_LIMIT"
 echo "Array:         0-$((TOTAL - 1))%$CONCURRENCY  ($TOTAL jobs)"
 echo "W&B:           $WANDB_MODE_REQUEST -> personal entity / manimorph-rodri-depth"
 [ -n "$MAX_PAIRS" ] && echo "Max pairs:     $MAX_PAIRS (override)"
+[ -n "$LIMB_EMBED_SIZE" ] && echo "Embed size:    $LIMB_EMBED_SIZE (override, both LIMB and CONTEXT)"
 echo "Output root:   $CAMPAIGN_DIR"
 echo
 
@@ -241,6 +254,7 @@ EXPORTS+=",MANIMORPH_SEEDS=${SEEDS//,/:}"
 EXPORTS+=",MANIMORPH_GRES=$GRES"
 EXPORTS+=",WANDB_MODE_OVERRIDE=$WANDB_MODE_REQUEST"
 [ -n "$MAX_PAIRS" ] && EXPORTS+=",MANIMORPH_MAX_PAIRS=$MAX_PAIRS"
+[ -n "$LIMB_EMBED_SIZE" ] && EXPORTS+=",MANIMORPH_LIMB_EMBED_SIZE=$LIMB_EMBED_SIZE"
 
 if ! JOB_ID=$(sbatch \
     --account="$ACCOUNT" \

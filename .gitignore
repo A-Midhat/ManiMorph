@@ -5,6 +5,7 @@ log*/
 /logs
 
 .vscode/
+.claude/
 unimals_100
 test*
 eval/*
