@@ -23,8 +23,14 @@ MUJOCO_*
 script_.sh
 beesy*
 ICRA*
-Inves* 
+Inves*
 *.md
+# CLAUDE.md is instructions for working in this repo, not a doc note -- keep
+# it tracked despite the blanket *.md ignore above.
+!CLAUDE.md
+# Local working notes (design rationale, experiment/runbook notes) -- not
+# shared via git.
+/docs/
 
 output/*
 *.egg-info
