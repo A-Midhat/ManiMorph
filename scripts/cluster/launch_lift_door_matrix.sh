@@ -17,6 +17,7 @@ FILTER_CONTROLLER_MODE=""
 FILTER_SEED=""
 GRES="${GRES_OVERRIDE:-}"
 CPUS_PER_TASK="${CPUS_PER_TASK_OVERRIDE:-}"
+ACCOUNT="${ACCOUNT_OVERRIDE:-def-gberseth}"
 WANDB_MODE_REQUEST="${WANDB_MODE_OVERRIDE:-offline}"
 WANDB_PROJECT_REQUEST="${WANDB_PROJECT_OVERRIDE:-ManiMorph-LiftDoor-Matrix}"
 RUN_ID="${RUN_ID_OVERRIDE:-}"
@@ -39,6 +40,7 @@ Options:
   --run-id ID                      Campaign identifier shared by all submitted jobs
   --gres RESOURCE                  Slurm GPU request
   --cpus-per-task N                 CPU cores allocated to each job
+  --account NAME                    Slurm allocation (default: def-gberseth)
   --start-spacing-minutes N         Stagger starts by N minutes from the first job
   --afterok JOB_IDS                  Start only after colon/comma-separated jobs succeed
   --wandb-mode MODE                 online, offline (default), or disabled
@@ -111,6 +113,14 @@ while [ $# -gt 0 ]; do
             ;;
         --cpus-per-task=*)
             CPUS_PER_TASK="${1#*=}"
+            shift
+            ;;
+        --account)
+            ACCOUNT="${2:?--account requires a value}"
+            shift 2
+            ;;
+        --account=*)
+            ACCOUNT="${1#*=}"
             shift
             ;;
         --start-spacing-minutes)
@@ -331,6 +341,7 @@ echo "Task filter:       ${FILTER_TASK:-door then lift}"
 echo "Controller filter: ${FILTER_CONTROLLER_MODE:-osc, jnt, mixed}"
 echo "Seed filter:       ${FILTER_SEED:-all}"
 echo "W&B:               $WANDB_PROJECT_REQUEST ($WANDB_MODE_REQUEST)"
+echo "Account:           $ACCOUNT"
 echo "GPU request:       $GRES"
 echo "CPU request:       $CPUS_PER_TASK"
 echo "Start spacing:     $START_SPACING_MINUTES minute(s)"
@@ -421,6 +432,7 @@ for seed in "${SEEDS[@]}"; do
 
                 if ! JOB_ID=$(sbatch \
                     --job-name="$job_name" \
+                    --account="$ACCOUNT" \
                     --time="$time_limit" \
                     --gres="$GRES" \
                     --cpus-per-task="$CPUS_PER_TASK" \
