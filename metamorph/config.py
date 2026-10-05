@@ -667,6 +667,16 @@ _C.MODEL.TRANSFORMER.RODRIGUES_ANGLE_FROM_TRIG = False
 # C_L * C_J * 16 floats per node.
 _C.MODEL.TRANSFORMER.RODRIGUES_GRAD_CHECKPOINT = False
 
+# Hard structural attention masking from the kinematic adjacency matrix
+# (Sferrazza et al. 2024, arXiv:2408.06316; Suzuki et al. 2026,
+# arXiv:2603.00182), applied on top of whatever SWAT_RE/connectivity bias
+# USE_SWAT_RE/FIX_ATTENTION already compute:
+#   "global"    -- no hard mask, every layer attends everywhere (default)
+#   "local"     -- every layer masked to kinematic neighbors (+ object node
+#                  connected to every limb, per MODEL.GNN.OBJ_CONNECTIVITY)
+#   "alternate" -- even layers masked, odd layers unmasked
+_C.MODEL.TRANSFORMER.ATTN_MASK_MODE = "global"
+
 # --------------------------------------------------------------------------- #
 # Finetuning Options
 # --------------------------------------------------------------------------- #

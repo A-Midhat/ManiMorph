@@ -54,8 +54,8 @@ class TransformerEncoder(nn.Module):
         """
         output = src
 
-        for l in self.layers:
-            output = l(output, src_mask=mask, src_key_padding_mask=src_key_padding_mask, context=context, morphology_info=morphology_info)
+        for i, l in enumerate(self.layers):
+            output = l(output, src_mask=mask, src_key_padding_mask=src_key_padding_mask, context=context, morphology_info=morphology_info, layer_idx=i)
 
         if self.norm is not None:
             output = self.norm(output)
@@ -66,7 +66,7 @@ class TransformerEncoder(nn.Module):
         attention_maps = []
         output = src
 
-        for l in self.layers:
+        for i, l in enumerate(self.layers):
             # NOTE: Shape of attention map: Batch Size x MAX_JOINTS x MAX_JOINTS
             # pytorch avgs the attention map over different heads; in case of
             # nheads > 1 code needs to change.
@@ -74,9 +74,10 @@ class TransformerEncoder(nn.Module):
                 output,
                 src_mask=mask,
                 src_key_padding_mask=src_key_padding_mask,
-                return_attention=True, 
-                context=context, 
-                morphology_info=morphology_info
+                return_attention=True,
+                context=context,
+                morphology_info=morphology_info,
+                layer_idx=i,
             )
             attention_maps.append(attention_map)
 
@@ -138,8 +139,8 @@ class TransformerEncoderLayerResidual(nn.Module):
             state["activation"] = F.relu
         super(TransformerEncoderLayerResidual, self).__setstate__(state)
 
-    def forward(self, src, src_mask=None, src_key_padding_mask=None, return_attention=False, context=None, morphology_info=None):
-        
+    def forward(self, src, src_mask=None, src_key_padding_mask=None, return_attention=False, context=None, morphology_info=None, layer_idx=None):
+
         src2 = self.norm1(src)
 
         if cfg.MODEL.TRANSFORMER.USE_MORPHOLOGY_INFO_IN_ATTENTION:
@@ -151,6 +152,17 @@ class TransformerEncoderLayerResidual(nn.Module):
         elif cfg.MODEL.TRANSFORMER.USE_SWAT_RE:
             src_mask = self.RE_encoder(morphology_info['SWAT_RE'])
             src_mask = torch.cat([src_mask[:, :, :, i] for i in range(src_mask.size(-1))], 0)
+
+        mask_mode = cfg.MODEL.TRANSFORMER.ATTN_MASK_MODE
+        if mask_mode != "global" and morphology_info is not None and "attn_mask_adj" in morphology_info:
+            masked_layer = mask_mode == "local" or (
+                mask_mode == "alternate" and layer_idx is not None and layer_idx % 2 == 0
+            )
+            if masked_layer:
+                adj = morphology_info["attn_mask_adj"]  # (B, N, N), 1 = allowed, self-loops included
+                hard_bias = torch.zeros_like(adj).masked_fill(adj == 0, float("-inf"))
+                hard_bias = hard_bias.repeat(self.self_attn.num_heads, 1, 1)
+                src_mask = hard_bias if src_mask is None else src_mask + hard_bias
 
         if context is not None:
             # fixed attention

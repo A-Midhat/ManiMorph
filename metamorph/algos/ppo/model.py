@@ -523,6 +523,11 @@ class TransformerModel(nn.Module):
                 attn_mask = None
             src_key_padding_mask = obs_mask
 
+            if cfg.MODEL.TRANSFORMER.ATTN_MASK_MODE != "global":
+                edges = morphology_info.get('edges', None) if morphology_info is not None else None
+                if edges is not None:
+                    morphology_info['attn_mask_adj'] = build_adjacency_matrix(edges, obs_mask)
+
             if return_attention:
                 obs_embed_t, attention_maps = self.transformer_encoder.get_attention_maps(
                     obs_embed,
@@ -812,8 +817,13 @@ class ActorCritic(nn.Module):
         if cfg.MODEL.TRANSFORMER.USE_SWAT_RE:
             # (batch_size, seq_len, traversal_num) ->(seq_len, batch_size, traversal_num)
             morphology_info['SWAT_RE'] = obs_dict['SWAT_RE']
-        # Pass edges for GNN adjacency / Rodrigues parent-index construction
-        if cfg.MODEL.TYPE == 'gnn' or cfg.MODEL.TRANSFORMER.USE_RODRIGUES:
+        # Pass edges for GNN adjacency / Rodrigues parent-index construction /
+        # hard attention masking (ATTN_MASK_MODE)
+        if (
+            cfg.MODEL.TYPE == 'gnn'
+            or cfg.MODEL.TRANSFORMER.USE_RODRIGUES
+            or cfg.MODEL.TRANSFORMER.ATTN_MASK_MODE != "global"
+        ):
             morphology_info['edges'] = edges
 
         if len(morphology_info.keys()) == 0:
