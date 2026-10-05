@@ -159,8 +159,18 @@ class TransformerEncoderLayerResidual(nn.Module):
                 mask_mode == "alternate" and layer_idx is not None and layer_idx % 2 == 0
             )
             if masked_layer:
-                adj = morphology_info["attn_mask_adj"]  # (B, N, N), 1 = allowed, self-loops included
-                hard_bias = torch.zeros_like(adj).masked_fill(adj == 0, float("-inf"))
+                adj = morphology_info["attn_mask_adj"]  # (B, N, N), 1 = allowed
+                # build_adjacency_matrix only self-loops valid nodes, so a
+                # padded node's row is otherwise all-zero. An all -inf attn_mask
+                # row makes that query's softmax output NaN; harmless on its own
+                # (nothing downstream reads a padded node's output), but a later
+                # unmasked layer multiplies it back in as a zero-weighted key/
+                # value -- 0 * NaN is NaN, not 0 -- contaminating every valid
+                # token sharing that layer. Always allow the self-loop so no
+                # row is ever fully masked, regardless of validity.
+                eye = torch.eye(adj.size(-1), device=adj.device, dtype=adj.dtype).unsqueeze(0)
+                allowed = (adj > 0) | (eye > 0)
+                hard_bias = torch.zeros_like(adj).masked_fill(~allowed, float("-inf"))
                 hard_bias = hard_bias.repeat(self.self_attn.num_heads, 1, 1)
                 src_mask = hard_bias if src_mask is None else src_mask + hard_bias
 
