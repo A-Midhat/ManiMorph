@@ -160,17 +160,18 @@ class TransformerEncoderLayerResidual(nn.Module):
             )
             if masked_layer:
                 adj = morphology_info["attn_mask_adj"]  # (B, N, N), 1 = allowed
-                # build_adjacency_matrix only self-loops valid nodes, so a
-                # padded node's row is otherwise all-zero. An all -inf attn_mask
-                # row makes that query's softmax output NaN; harmless on its own
-                # (nothing downstream reads a padded node's output), but a later
-                # unmasked layer multiplies it back in as a zero-weighted key/
-                # value -- 0 * NaN is NaN, not 0 -- contaminating every valid
-                # token sharing that layer. Always allow the self-loop so no
-                # row is ever fully masked, regardless of validity.
+                # Always allow the self-loop so no row is ever fully masked,
+                # regardless of node validity (build_adjacency_matrix only
+                # self-loops valid nodes).
                 eye = torch.eye(adj.size(-1), device=adj.device, dtype=adj.dtype).unsqueeze(0)
                 allowed = (adj > 0) | (eye > 0)
-                hard_bias = torch.zeros_like(adj).masked_fill(~allowed, float("-inf"))
+                # A literal -inf bias intermittently produced NaN here even with
+                # no fully-masked row -- a known PyTorch fragility when an
+                # additive float attn_mask containing -inf is combined with a
+                # separate key_padding_mask. A large finite negative value drives
+                # the same positions to ~0 softmax weight without that failure
+                # mode.
+                hard_bias = torch.zeros_like(adj).masked_fill(~allowed, -1e9)
                 hard_bias = hard_bias.repeat(self.self_attn.num_heads, 1, 1)
                 src_mask = hard_bias if src_mask is None else src_mask + hard_bias
 
