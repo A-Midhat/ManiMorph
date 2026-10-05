@@ -208,6 +208,19 @@ EXTRA_OPTS=(
     ROBOSUITE.CONTROLLERS "$CONTROLLERS_OVERRIDE"
     LOGGING.PROJECT "$WANDB_PROJECT_REQUEST"
 )
+if [ -n "${MANIMORPH_ATTN_MASK_MODE:-}" ]; then
+    EXTRA_OPTS+=(
+        MODEL.TRANSFORMER.ATTN_MASK_MODE "$MANIMORPH_ATTN_MASK_MODE"
+        MODEL.GNN.OBJ_CONNECTIVITY all
+    )
+fi
+# Generic escape hatch for one-off diagnostics (e.g. a canary run's reduced
+# PPO budget) that do not warrant their own named override. Space-separated
+# key/value pairs, appended as-is to the yacs CLI override list.
+if [ -n "${MANIMORPH_EXTRA_OPTS:-}" ]; then
+    read -ra _extra <<< "$MANIMORPH_EXTRA_OPTS"
+    EXTRA_OPTS+=("${_extra[@]}")
+fi
 case "$WANDB_MODE_REQUEST" in
     disabled)
         EXTRA_OPTS+=(LOGGING.USE_WANDB False)
