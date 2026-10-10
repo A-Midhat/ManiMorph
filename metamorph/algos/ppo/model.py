@@ -304,9 +304,11 @@ class TransformerModel(nn.Module):
             self.hnet_embed_weight = nn.Linear(hn_morphology_input_dim, limb_obs_size * self.d_model)
             self.hnet_embed_bias = nn.Linear(hn_morphology_input_dim, self.d_model)
             
-            # The HN decoder ALWAYS operates on the output of the transformer encoder, which has dimension d_model.
-            # It should NOT use the decoder_input_dim that may have been inflated by late-fusion features.
-            self.decoder_dims = [self.d_model] + self.model_args.DECODER_DIMS + [decoder_out_dim]
+            # decoder_input_dim already accounts for any late-fusion inflation (object-state
+            # concatenated on when ADD_OBJECT_NODE=False, see the decoder_input_dim block above),
+            # so the generated weight matrix's input side has to match it exactly. For every
+            # ADD_OBJECT_NODE=True config this is just d_model, same as before.
+            self.decoder_dims = [decoder_input_dim] + self.model_args.DECODER_DIMS + [decoder_out_dim]
             
             # HN_Decoder also uses only morphology context (task-agnostic)
             self.hnet_decoder_weight = []
