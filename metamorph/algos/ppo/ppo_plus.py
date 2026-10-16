@@ -140,10 +140,10 @@ class PPOPlus(PPO):
             unimal_ids_cuda = torch.tensor(self._unimal_ids(), dtype=torch.long, device=self.device)
             self.rollout.set_final(obs, unimal_ids_cuda)
             self.replay.add_rollout(self.rollout)
-            rollout_seconds = time.time() - rollout_start
+            self.rollout_seconds = time.time() - rollout_start
 
             self.train_on_batch(cur_iter, task_id_map)
-            self.log_metric({"time/rollout_seconds": rollout_seconds}, self.env_steps_done(cur_iter))
+            self.log_metric({"time/rollout_seconds": self.rollout_seconds}, self.env_steps_done(cur_iter))
             self.save_sampled_agent_seq(cur_iter)
 
             self.train_meter.update_mean()
@@ -342,6 +342,9 @@ class PPOPlus(PPO):
                 "grad_norm": float(np.mean(grad_norms)),
             })
         self.log_metric(metrics, env_step)
-        print(f"iter {cur_iter}: critic {critic_steps} steps {critic_seconds:.1f}s | "
-              f"values {value_seconds:.1f}s | actor {actor_seconds:.1f}s | "
-              f"alpha={metrics['ppo_plus/temperature']:.4f} q={metrics['ppo_plus/q_mean']:.2f}")
+        rollout_seconds = getattr(self, "rollout_seconds", 0.0)
+        total = rollout_seconds + critic_seconds + value_seconds + actor_seconds
+        print(f"iter {cur_iter}: rollout {rollout_seconds:.1f}s | critic {critic_steps} steps "
+              f"{critic_seconds:.1f}s | values {value_seconds:.1f}s | actor {actor_seconds:.1f}s | "
+              f"total {total:.1f}s | alpha={metrics['ppo_plus/temperature']:.4f} "
+              f"q={metrics['ppo_plus/q_mean']:.2f} replay={len(self.replay)}")
