@@ -809,9 +809,16 @@ _C.PPO_PLUS.FIXED_TEMPERATURE = -1.0
 # Regress every critic on the ensemble minimum (the paper's "+ Min target" arm)
 _C.PPO_PLUS.MIN_TARGET = False
 
-# Clip range of the state-dependent log-std head
+# Clip range of the log-std
 _C.PPO_PLUS.LOG_STD_MIN = -10.0
 _C.PPO_PLUS.LOG_STD_MAX = 2.0
+
+# True: the reference's state-dependent log-std head (a second decoder output
+# per action scalar). False: one free log-std parameter per action scalar, as
+# ManiMorph's PPO actor has. Routed through a hypernetwork-generated decoder,
+# the state-dependent head collapses the std to the clamp floor within the
+# first epoch (2026-10-16 timing runs), so the shared parameter is the default.
+_C.PPO_PLUS.STATE_DEPENDENT_STD = False
 
 # Global-norm clip on the actor gradient; critics and temperature are unclipped
 _C.PPO_PLUS.MAX_GRAD_NORM = 0.5

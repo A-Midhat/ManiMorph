@@ -990,8 +990,10 @@ class TanhGaussian:
 class ActorCriticPlus(nn.Module):
     """PPO+ actor-critic: tanh-Gaussian actor, `PPO_PLUS.NUM_CRITICS` Q nets, log-temperature.
 
-    The actor decoder emits `(mean, log_std)` per action scalar, node-major, the
-    same split the Beta head uses. `forward` keeps `ActorCritic`'s return
+    The actor decoder emits the pre-squash mean per action scalar; the log-std
+    is a free per-scalar parameter, or, under `PPO_PLUS.STATE_DEPENDENT_STD`, a
+    second decoder output per scalar in the node-major split the Beta head
+    uses. `forward` keeps `ActorCritic`'s return
     signature so `Agent` and the evaluation tools work unchanged; `val` is the
     soft value under one action sample, which those tools do not use.
     """
@@ -1008,8 +1010,13 @@ class ActorCriticPlus(nn.Module):
         self.num_actions = self.seq_len * self.node_out_dim
         self.log_std_min = args.LOG_STD_MIN
         self.log_std_max = args.LOG_STD_MAX
+        self.state_dependent_std = args.STATE_DEPENDENT_STD
 
-        self.mu_net = TransformerModel(obs_space, 2 * self.node_out_dim)
+        if self.state_dependent_std:
+            self.mu_net = TransformerModel(obs_space, 2 * self.node_out_dim)
+        else:
+            self.mu_net = TransformerModel(obs_space, self.node_out_dim)
+            self.log_std = nn.Parameter(torch.zeros(1, self.num_actions))
         self.q_nets = nn.ModuleList(
             [QNet(obs_space, self.node_out_dim) for _ in range(args.NUM_CRITICS)]
         )
@@ -1023,7 +1030,10 @@ class ActorCriticPlus(nn.Module):
         return self.log_alpha.exp()
 
     def actor_parameters(self):
-        return self.mu_net.parameters()
+        params = list(self.mu_net.parameters())
+        if not self.state_dependent_std:
+            params.append(self.log_std)
+        return params
 
     def critic_parameters(self):
         return self.q_nets.parameters()
@@ -1037,9 +1047,13 @@ class ActorCriticPlus(nn.Module):
             unimal_ids=unimal_ids,
         )
         batch_size = out.shape[0]
-        raw = out.view(batch_size, self.seq_len, 2 * self.node_out_dim)
-        mean = raw[..., :self.node_out_dim].reshape(batch_size, -1)
-        log_std = raw[..., self.node_out_dim:].reshape(batch_size, -1)
+        if self.state_dependent_std:
+            raw = out.view(batch_size, self.seq_len, 2 * self.node_out_dim)
+            mean = raw[..., :self.node_out_dim].reshape(batch_size, -1)
+            log_std = raw[..., self.node_out_dim:].reshape(batch_size, -1)
+        else:
+            mean = out
+            log_std = self.log_std.expand(batch_size, -1)
         log_std = log_std.clamp(self.log_std_min, self.log_std_max)
         return TanhGaussian(mean, log_std.exp()), unpacked
 
