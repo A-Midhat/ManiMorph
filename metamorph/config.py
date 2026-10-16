@@ -752,9 +752,76 @@ _C.SAVE_HIST_WEIGHTS = False
 _C.DESC = "Modumorph for Robosuite manipulation tasks"
 
 # --- SPO ---
-_C.PPO.USE_SPO = False 
-_C.PPO.SPO_EPSILON = 0.2 
-_C.PPO.SPO_EMA_ALPHA = 0.995 
+_C.PPO.USE_SPO = False
+_C.PPO.SPO_EPSILON = 0.2
+_C.PPO.SPO_EMA_ALPHA = 0.995
+
+# --------------------------------------------------------------------------- #
+# PPO+ options (Kallel, Holgado-Alvarez, Tosatto, D'Eramo; RLJ 2026)
+# Off-policy soft Q critics, tanh-bounded actor scored from the stored
+# pre-squash sample, auto-tuned max-entropy temperature. Shares PPO.GAMMA,
+# PPO.EPOCHS, PPO.BATCH_SIZE, PPO.TIMESTEPS, PPO.NUM_ENVS with the PPO block.
+# --------------------------------------------------------------------------- #
+_C.PPO_PLUS = CN()
+
+_C.PPO_PLUS.ENABLED = False
+
+# Independently trained Q(s,a) critics; every critic regresses on its own target
+_C.PPO_PLUS.NUM_CRITICS = 2
+
+# Surrogate clip (reference 0.25, not PPO's 0.2)
+_C.PPO_PLUS.CLIP_EPS = 0.25
+
+# GAE lambda on the soft reward r - alpha log pi; 0 selects A = Q - alpha log pi - V
+_C.PPO_PLUS.GAE_LAMBDA = 0.5
+
+# Critic replay capacity in rollouts (TIMESTEPS * NUM_ENVS transitions each).
+# The reference's 50k buffer is 10 of its 5k-step rollouts.
+_C.PPO_PLUS.REPLAY_ITERS = 10
+
+# Device for the replay ring; "" means cfg.DEVICE
+_C.PPO_PLUS.REPLAY_DEVICE = ""
+
+_C.PPO_PLUS.CRITIC_BATCH_SIZE = 1024
+
+# Critic gradient steps per epoch. 0 = reference rule, len(replay) // CRITIC_BATCH_SIZE
+_C.PPO_PLUS.CRITIC_STEPS_PER_EPOCH = 0
+
+# Constant learning rates; the reference has no schedule
+_C.PPO_PLUS.ACTOR_LR = 3e-4
+_C.PPO_PLUS.CRITIC_LR = 3e-4
+_C.PPO_PLUS.TEMP_LR = 3e-4
+
+# Monte-Carlo actions per state for V(s) = E_a[mean_i Q_i(s,a) - alpha log pi]
+_C.PPO_PLUS.VALUE_SAMPLES = 10
+
+# States per forward chunk when estimating V over the whole rollout
+_C.PPO_PLUS.VALUE_CHUNK = 8192
+
+# Target entropy = -TARGET_ENTROPY_COEF * (number of valid action scalars of the sample)
+_C.PPO_PLUS.TARGET_ENTROPY_COEF = 0.5
+
+_C.PPO_PLUS.INIT_TEMPERATURE = 1.0
+
+# >= 0 holds alpha fixed (0 removes the entropy term); < 0 auto-tunes it
+_C.PPO_PLUS.FIXED_TEMPERATURE = -1.0
+
+# Regress every critic on the ensemble minimum (the paper's "+ Min target" arm)
+_C.PPO_PLUS.MIN_TARGET = False
+
+# Clip range of the state-dependent log-std head
+_C.PPO_PLUS.LOG_STD_MIN = -10.0
+_C.PPO_PLUS.LOG_STD_MAX = 2.0
+
+# Global-norm clip on the actor gradient; critics and temperature are unclipped
+_C.PPO_PLUS.MAX_GRAD_NORM = 0.5
+_C.PPO_PLUS.CRITIC_MAX_GRAD_NORM = 0.0
+
+# PPO-side tricks PPO+ removes (paper Table 1). All off = faithful PPO+; each
+# can be turned back on for a "PPO(ours)"-style ablation arm.
+_C.PPO_PLUS.ADV_NORM = False
+_C.PPO_PLUS.LR_SCHEDULE = False
+_C.PPO_PLUS.KL_EARLY_STOP = False
 
 
 

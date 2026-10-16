@@ -57,6 +57,15 @@ if ! [[ "$RUN_ID" =~ ^[A-Za-z0-9._-]+$ ]]; then
 fi
 
 METHOD=${MANIMORPH_METHOD:-$(basename "$CONFIG_FILE" .yaml)}
+ALGO=${MANIMORPH_ALGO:-ppo}
+case "$ALGO" in
+    ppo) ALGO_SUFFIX="" ;;
+    ppoplus) ALGO_SUFFIX="-ppoplus" ;;
+    *)
+        echo "MANIMORPH_ALGO must be ppo or ppoplus: $ALGO" >&2
+        exit 1
+        ;;
+esac
 EXPECTED_COMMIT=${EXPECTED_GIT_COMMIT:-}
 EXPECTED_BRANCH=${EXPECTED_GIT_BRANCH:-}
 CURRENT_COMMIT=$(git rev-parse HEAD)
@@ -181,8 +190,8 @@ export MANIMORPH_METHOD="$METHOD"
 export MANIMORPH_CAMPAIGN="$RUN_ID"
 export MANIMORPH_GIT_COMMIT="$CURRENT_COMMIT"
 export MANIMORPH_GIT_BRANCH="$CURRENT_BRANCH"
-export WANDB_NAME="${METHOD}-${TASK}-${CONTROLLER_MODE}-s${SEED}"
-export WANDB_RUN_GROUP="${RUN_ID}-${METHOD}-${TASK}-${CONTROLLER_MODE}"
+export WANDB_NAME="${METHOD}-${TASK}-${CONTROLLER_MODE}${ALGO_SUFFIX}-s${SEED}"
+export WANDB_RUN_GROUP="${RUN_ID}-${METHOD}-${TASK}-${CONTROLLER_MODE}${ALGO_SUFFIX}"
 
 WANDB_PROJECT_REQUEST=${WANDB_PROJECT_OVERRIDE:-ManiMorph-LiftDoor-Matrix}
 SMOKE_MODE=${MANIMORPH_SMOKE:-0}
@@ -208,6 +217,16 @@ EXTRA_OPTS=(
     ROBOSUITE.CONTROLLERS "$CONTROLLERS_OVERRIDE"
     LOGGING.PROJECT "$WANDB_PROJECT_REQUEST"
 )
+if [ "$ALGO" = "ppoplus" ]; then
+    EXTRA_OPTS+=(PPO_PLUS.ENABLED True)
+fi
+# Generic escape hatch for one-off diagnostics (e.g. a timing run's reduced
+# budget) that do not warrant their own named override. Space-separated
+# key/value pairs, appended as-is to the yacs CLI override list.
+if [ -n "${MANIMORPH_EXTRA_OPTS:-}" ]; then
+    read -ra _extra <<< "$MANIMORPH_EXTRA_OPTS"
+    EXTRA_OPTS+=("${_extra[@]}")
+fi
 case "$WANDB_MODE_REQUEST" in
     disabled)
         EXTRA_OPTS+=(LOGGING.USE_WANDB False)
@@ -237,9 +256,9 @@ if [ "$SMOKE_MODE" = "1" ]; then
         CHECKPOINT_PERIOD 1
     )
     export WANDB_JOB_TYPE="smoke"
-    export WANDB_TAGS="smoke,$METHOD,$TASK,$CONTROLLER_MODE"
+    export WANDB_TAGS="smoke,$METHOD,$TASK,$CONTROLLER_MODE,$ALGO"
 else
-    export WANDB_TAGS="full,$METHOD,$TASK,$CONTROLLER_MODE"
+    export WANDB_TAGS="full,$METHOD,$TASK,$CONTROLLER_MODE,$ALGO"
 fi
 
 cp "$VENV_DIR/requirements.freeze.txt" "$OUT_DIR/requirements.freeze.txt"

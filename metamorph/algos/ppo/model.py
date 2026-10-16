@@ -15,6 +15,7 @@ from .transformer import TransformerEncoder
 from .transformer import TransformerEncoderLayerResidual
 from .gnn import GNNEncoder, GNNEncoderLayerResidual, build_adjacency_matrix
 from .rodrigues import RodriNetEncoder, build_parent_index
+from .ppo_plus_utils import tanh_log_det_jacobian
 
 
 def symlog(x):
@@ -73,15 +74,18 @@ class MLPModel(nn.Module):
 
 # J: Max num joints between two limbs. 1 for 2D envs, 2 for unimal
 class TransformerModel(nn.Module):
-    def __init__(self, obs_space, decoder_out_dim):
+    def __init__(self, obs_space, decoder_out_dim, extra_node_in_dim=0):
         super(TransformerModel, self).__init__()
 
         self.decoder_out_dim = decoder_out_dim
 
         self.model_args = cfg.MODEL.TRANSFORMER
         self.seq_len = cfg.MODEL.MAX_LIMBS
-        # Embedding layer for per limb obs
-        limb_obs_size = obs_space["proprioceptive"].shape[0] // self.seq_len
+        # Embedding layer for per limb obs. `extra_node_in_dim` widens every node's
+        # input by features the caller appends after the proprioceptive vector (the
+        # node's own action scalars for a Q(s,a) critic); appending keeps the
+        # cos/sin joint offsets the Rodrigues encoder reads at 0 and 1.
+        limb_obs_size = obs_space["proprioceptive"].shape[0] // self.seq_len + extra_node_in_dim
         # --- For metamorph --- 
         context_obs_size = obs_space["context"].shape[0] // self.seq_len\
         # ----              ---- 
@@ -785,12 +789,9 @@ class ActorCritic(nn.Module):
             )
 
     def forward(self, obs, act=None, return_attention=False, dropout_mask_v=None, dropout_mask_mu=None, unimal_ids=None, compute_val=True):
-                
-        if act is not None:
-            batch_size = cfg.PPO.BATCH_SIZE
-        else:
-            batch_size = cfg.PPO.NUM_ENVS
-        
+
+        batch_size = obs["proprioceptive"].shape[0]
+
         obs_env = {k: obs[k] for k in cfg.ENV.KEYS_TO_KEEP}
         if "obs_padding_cm_mask" in obs:
             obs_cm_mask = obs["obs_padding_cm_mask"]
@@ -886,6 +887,214 @@ class ActorCritic(nn.Module):
                 return val, pi, v_attention_maps, mu_attention_maps, dropout_mask_v, dropout_mask_mu
             else:
                 return val, pi, None, None, dropout_mask_v, dropout_mask_mu
+
+
+def _unpack_node_obs(obs):
+    """Split the flat observation dict into the per-node tensors the encoders take.
+
+    Mirrors the prelude of `ActorCritic.forward`: returns `(obs_nodes, obs_mask,
+    act_mask, obs_context, obs_env, obs_cm_mask, morphology_info)` with
+    `obs_nodes`/`obs_context` in `(seq_len, batch, feat)` layout and the masks as bool.
+    """
+    batch_size = obs["proprioceptive"].shape[0]
+    seq_len = cfg.MODEL.MAX_LIMBS
+    obs_env = {k: obs[k] for k in cfg.ENV.KEYS_TO_KEEP}
+    obs_cm_mask = obs.get("obs_padding_cm_mask", None)
+
+    morphology_info = {}
+    if cfg.MODEL.TRANSFORMER.USE_SWAT_PE:
+        morphology_info['traversals'] = obs['traversals'].permute(1, 0, 2).long()
+    if cfg.MODEL.TRANSFORMER.USE_SWAT_RE:
+        morphology_info['SWAT_RE'] = obs['SWAT_RE']
+    if cfg.MODEL.TYPE == 'gnn' or cfg.MODEL.TRANSFORMER.USE_RODRIGUES:
+        morphology_info['edges'] = obs["edges"]
+    if len(morphology_info) == 0:
+        morphology_info = None
+
+    obs_mask = obs["obs_padding_mask"].bool()
+    act_mask = obs["act_padding_mask"].bool()
+    obs_nodes = obs["proprioceptive"].reshape(batch_size, seq_len, -1).permute(1, 0, 2)
+    obs_context = obs["context"].reshape(batch_size, seq_len, -1).permute(1, 0, 2)
+    return obs_nodes, obs_mask, act_mask, obs_context, obs_env, obs_cm_mask, morphology_info
+
+
+class QNet(nn.Module):
+    """Q(s, a) on the morphology encoder (Amorpheus / SMP style per-limb critic).
+
+    Each node token is its proprioceptive vector with that node's own action
+    scalars appended; the decoder emits one scalar per node, which are masked
+    and mean-pooled exactly as `ActorCritic` pools its per-limb values.
+    """
+
+    def __init__(self, obs_space, node_out_dim):
+        super().__init__()
+        self.seq_len = cfg.MODEL.MAX_LIMBS
+        self.node_out_dim = node_out_dim
+        self.net = TransformerModel(obs_space, 1, extra_node_in_dim=node_out_dim)
+
+    def forward(self, obs_nodes, act, act_mask, obs_mask, obs_context, obs_env, obs_cm_mask,
+                morphology_info, unimal_ids=None):
+        batch_size = act.shape[0]
+        act = act.masked_fill(act_mask, 0.0)
+        act_nodes = act.reshape(batch_size, self.seq_len, self.node_out_dim).permute(1, 0, 2)
+        x = torch.cat([obs_nodes, act_nodes], dim=-1)
+        q_nodes, _, _ = self.net(
+            x, obs_mask, obs_env, obs_cm_mask, obs_context, morphology_info,
+            unimal_ids=unimal_ids,
+        )
+        q_nodes = q_nodes * (1 - obs_mask.int())
+        num_limbs = self.seq_len - torch.sum(obs_mask.int(), dim=1, keepdim=True)
+        return torch.sum(q_nodes, dim=1, keepdim=True) / num_limbs
+
+
+class TanhGaussian:
+    """Gaussian over the pre-squash variable u with a = tanh(u).
+
+    Exposes `sample`/`loc`/`log_prob` so `Agent.act` and the evaluation scripts
+    keep working. Training never calls `log_prob` on an action: the trainer
+    scores the stored u through `ActorCriticPlus.log_prob_pre`. `log_prob` here
+    inverts tanh with a clamp and exists only for those evaluation paths.
+    """
+
+    _EPS = 1e-6
+
+    def __init__(self, mean, std):
+        self.dist = Normal(mean, std)
+
+    @property
+    def loc(self):
+        return torch.tanh(self.dist.mean)
+
+    @property
+    def stddev(self):
+        return self.dist.stddev
+
+    def sample_pre(self):
+        return self.dist.sample()
+
+    def sample(self):
+        return torch.tanh(self.sample_pre())
+
+    def log_prob_pre(self, u):
+        """Per-dimension log pi(a|s) of a = tanh(u), scored from u."""
+        return self.dist.log_prob(u) - tanh_log_det_jacobian(u)
+
+    def log_prob(self, act):
+        u = torch.atanh(act.clamp(-1.0 + self._EPS, 1.0 - self._EPS))
+        return self.log_prob_pre(u)
+
+    def entropy(self):
+        return self.dist.entropy()
+
+
+class ActorCriticPlus(nn.Module):
+    """PPO+ actor-critic: tanh-Gaussian actor, `PPO_PLUS.NUM_CRITICS` Q nets, log-temperature.
+
+    The actor decoder emits `(mean, log_std)` per action scalar, node-major, the
+    same split the Beta head uses. `forward` keeps `ActorCritic`'s return
+    signature so `Agent` and the evaluation tools work unchanged; `val` is the
+    soft value under one action sample, which those tools do not use.
+    """
+
+    def __init__(self, obs_space, action_space):
+        super().__init__()
+        if cfg.ENV_NAME != "Robosuite-v0" or cfg.MODEL.TYPE not in ('transformer', 'gnn'):
+            raise ValueError(
+                "PPO_PLUS is wired for Robosuite-v0 with a transformer/gnn model only."
+            )
+        args = cfg.PPO_PLUS
+        self.seq_len = cfg.MODEL.MAX_LIMBS
+        self.node_out_dim = cfg.MODEL.TRANSFORMER.DECODER_OUT_DIM
+        self.num_actions = self.seq_len * self.node_out_dim
+        self.log_std_min = args.LOG_STD_MIN
+        self.log_std_max = args.LOG_STD_MAX
+
+        self.mu_net = TransformerModel(obs_space, 2 * self.node_out_dim)
+        self.q_nets = nn.ModuleList(
+            [QNet(obs_space, self.node_out_dim) for _ in range(args.NUM_CRITICS)]
+        )
+        init_temperature = args.FIXED_TEMPERATURE if args.FIXED_TEMPERATURE >= 0 else args.INIT_TEMPERATURE
+        self.log_alpha = nn.Parameter(
+            torch.tensor(math.log(max(init_temperature, 1e-8)), dtype=torch.float32)
+        )
+
+    @property
+    def alpha(self):
+        return self.log_alpha.exp()
+
+    def actor_parameters(self):
+        return self.mu_net.parameters()
+
+    def critic_parameters(self):
+        return self.q_nets.parameters()
+
+    def policy(self, obs, unimal_ids=None):
+        """Returns `(pi, unpacked)` where `pi` is a `TanhGaussian` over all action scalars."""
+        unpacked = _unpack_node_obs(obs)
+        obs_nodes, obs_mask, act_mask, obs_context, obs_env, obs_cm_mask, morphology_info = unpacked
+        out, _, _ = self.mu_net(
+            obs_nodes, obs_mask, obs_env, obs_cm_mask, obs_context, morphology_info,
+            unimal_ids=unimal_ids,
+        )
+        batch_size = out.shape[0]
+        raw = out.view(batch_size, self.seq_len, 2 * self.node_out_dim)
+        mean = raw[..., :self.node_out_dim].reshape(batch_size, -1)
+        log_std = raw[..., self.node_out_dim:].reshape(batch_size, -1)
+        log_std = log_std.clamp(self.log_std_min, self.log_std_max)
+        return TanhGaussian(mean, log_std.exp()), unpacked
+
+    @staticmethod
+    def masked_log_prob(pi, u, act_mask):
+        """(B, 1) log pi(a|s) summed over the valid action scalars, and (B,) their count."""
+        logp = pi.log_prob_pre(u).masked_fill(act_mask, 0.0)
+        n_valid = (~act_mask).float().sum(-1)
+        return logp.sum(-1, keepdim=True), n_valid
+
+    @torch.no_grad()
+    def act(self, obs, unimal_ids=None, deterministic=False):
+        """Returns `(act, pre_act, logp)` with act = tanh(pre_act)."""
+        pi, (_, _, act_mask, *_) = self.policy(obs, unimal_ids)
+        u = pi.dist.mean if deterministic else pi.sample_pre()
+        logp, _ = self.masked_log_prob(pi, u, act_mask)
+        return torch.tanh(u), u, logp
+
+    def log_prob_pre(self, obs, pre_act, unimal_ids=None):
+        """Differentiable `(logp, n_valid, pi)` of the stored pre-squash sample."""
+        pi, (_, _, act_mask, *_) = self.policy(obs, unimal_ids)
+        logp, n_valid = self.masked_log_prob(pi, pre_act, act_mask)
+        return logp, n_valid, pi
+
+    def q_values(self, obs, act, unimal_ids=None):
+        """(B, NUM_CRITICS) Q estimates of the executed action."""
+        obs_nodes, obs_mask, act_mask, obs_context, obs_env, obs_cm_mask, morphology_info = _unpack_node_obs(obs)
+        return torch.cat([
+            q(obs_nodes, act, act_mask, obs_mask, obs_context, obs_env, obs_cm_mask,
+              morphology_info, unimal_ids=unimal_ids)
+            for q in self.q_nets
+        ], dim=1)
+
+    @torch.no_grad()
+    def soft_value(self, obs, unimal_ids, alpha, num_samples):
+        """(B, 1) V(s) = E_{a~pi}[mean_i Q_i(s,a) - alpha log pi(a|s)] by Monte Carlo."""
+        total = 0.0
+        for _ in range(num_samples):
+            act, _, logp = self.act(obs, unimal_ids)
+            q = self.q_values(obs, act, unimal_ids).mean(dim=1, keepdim=True)
+            total = total + q - alpha * logp
+        return total / num_samples
+
+    def forward(self, obs, act=None, return_attention=False, dropout_mask_v=None,
+                dropout_mask_mu=None, unimal_ids=None, compute_val=True):
+        pi, _ = self.policy(obs, unimal_ids)
+        if compute_val:
+            val = self.soft_value(obs, unimal_ids, self.alpha.detach(), 1)
+        else:
+            val = 0.
+        if act is not None:
+            raise NotImplementedError(
+                "ActorCriticPlus scores stored pre-squash samples through log_prob_pre"
+            )
+        return val, pi, None, None, 0., 0.
 
 
 class Agent:
