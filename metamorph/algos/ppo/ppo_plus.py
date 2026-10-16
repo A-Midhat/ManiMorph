@@ -240,13 +240,17 @@ class PPOPlus(PPO):
         critic_steps = 0
         critic_loss = q_mean = y_mean = adv_abs = torch.tensor(0.0)
         pi_losses, kls, clip_fracs, ratios, entropies, grad_norms, stds, alphas = ([] for _ in range(8))
-        early_stop = False
+        # The KL early stop ends the ACTOR passes for this iteration; the critic
+        # sweeps continue, since in PPO+ the critic does not share the actor's loss.
+        actor_active = True
 
         for epoch in range(cfg.PPO.EPOCHS):
             t0 = time.time()
             steps, critic_loss, q_mean, y_mean = self._critic_sweep(task_id_map)
             critic_steps += steps
             critic_seconds += time.time() - t0
+            if not actor_active:
+                continue
 
             t0 = time.time()
             alpha = self._alpha()
@@ -284,8 +288,9 @@ class PPOPlus(PPO):
                 if (args.KL_EARLY_STOP and cfg.PPO.KL_TARGET_COEF is not None
                         and approx_kl > cfg.PPO.KL_TARGET_COEF * 0.01):
                     self.train_meter.add_train_stat("approx_kl", approx_kl)
-                    print(f'early stop iter {cur_iter} at epoch {epoch + 1}/{cfg.PPO.EPOCHS} with approx_kl {approx_kl}')
-                    early_stop = True
+                    print(f'actor early stop iter {cur_iter} at epoch {epoch + 1}/{cfg.PPO.EPOCHS} '
+                          f'after {len(pi_losses)} minibatches with approx_kl {approx_kl:.4f}')
+                    actor_active = False
                     break
 
                 surr1 = ratio * batch["adv"]
@@ -316,10 +321,9 @@ class PPOPlus(PPO):
                 stds.append(pi.stddev.mean().item())
                 alphas.append(float(self._alpha()))
             actor_seconds += time.time() - t0
-            if early_stop:
-                break
 
         metrics = {
+            "ppo_plus/actor_minibatches": len(pi_losses),
             "ppo_plus/critic_loss": critic_loss.item(),
             "ppo_plus/q_mean": q_mean.item(),
             "ppo_plus/target_mean": y_mean.item(),
