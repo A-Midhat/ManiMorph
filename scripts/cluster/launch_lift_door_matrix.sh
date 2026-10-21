@@ -436,6 +436,7 @@ for seed in "${SEEDS[@]}"; do
                     --time="$time_limit" \
                     --gres="$GRES" \
                     --cpus-per-task="$CPUS_PER_TASK" \
+                    --mem="${MEM_OVERRIDE:-48G}" \
                     --nice="$nice_value" \
                     "${dependency_args[@]}" \
                     --export=ALL,MANIMORPH_REPO_ROOT="$REPO_ROOT",MANIMORPH_GRES="$GRES",MANIMORPH_CPUS_PER_TASK="$CPUS_PER_TASK",WANDB_MODE_OVERRIDE="$WANDB_MODE_REQUEST",WANDB_PROJECT_OVERRIDE="$WANDB_PROJECT_REQUEST",MANIMORPH_CAMPAIGN="$RUN_ID",MANIMORPH_METHOD="$method",MANIMORPH_SMOKE="$smoke_value",EXPECTED_GIT_COMMIT="$GIT_COMMIT",EXPECTED_GIT_BRANCH="$GIT_BRANCH" \

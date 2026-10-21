@@ -2,7 +2,6 @@
 #SBATCH --account=def-gberseth
 #SBATCH --time=4-00:00:00
 #SBATCH --cpus-per-task=16
-#SBATCH --mem=48G
 #SBATCH --job-name=manimorph-liftdoor
 #SBATCH --output=logs/%x-%j.out
 #SBATCH --error=logs/%x-%j.err
