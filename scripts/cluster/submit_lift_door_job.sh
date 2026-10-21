@@ -97,7 +97,11 @@ if [ -e "$OUT_DIR" ]; then
     echo "Refusing to overwrite existing output: $OUT_DIR" >&2
     exit 1
 fi
-mkdir -p "$(dirname "$OUT_DIR")" logs
+# Slurm's own log directory. Relative to the checkout by default; clusters where
+# $HOME is read-only on compute nodes (Trillium) point it into $SCRATCH and pass
+# matching --output/--error at submission.
+LOGS_DIR=${MANIMORPH_LOGS_DIR:-logs}
+mkdir -p "$(dirname "$OUT_DIR")" "$LOGS_DIR"
 mkdir "$OUT_DIR"
 
 RUN_COMPLETED=0
