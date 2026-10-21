@@ -229,6 +229,17 @@ if [ -n "${MANIMORPH_EXTRA_OPTS:-}" ]; then
     read -ra _extra <<< "$MANIMORPH_EXTRA_OPTS"
     EXTRA_OPTS+=("${_extra[@]}")
 fi
+# Same, read from a file (one or more whitespace-separated KEY VALUE pairs). Trillium's
+# sbatch wrapper rejects long --export strings, so overrides go through a file there.
+if [ -n "${MANIMORPH_EXTRA_OPTS_FILE:-}" ]; then
+    if [ ! -f "$MANIMORPH_EXTRA_OPTS_FILE" ]; then
+        echo "MANIMORPH_EXTRA_OPTS_FILE not found: $MANIMORPH_EXTRA_OPTS_FILE" >&2
+        exit 1
+    fi
+    read -ra _extra_file <<< "$(tr '\n' ' ' < "$MANIMORPH_EXTRA_OPTS_FILE")"
+    EXTRA_OPTS+=("${_extra_file[@]}")
+    cp "$MANIMORPH_EXTRA_OPTS_FILE" "$OUT_DIR/extra_opts.txt"
+fi
 case "$WANDB_MODE_REQUEST" in
     disabled)
         EXTRA_OPTS+=(LOGGING.USE_WANDB False)
