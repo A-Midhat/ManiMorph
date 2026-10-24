@@ -157,6 +157,8 @@ class TransformerEncoderLayerResidual(nn.Module):
         if mask_mode != "global" and morphology_info is not None and "attn_mask_adj" in morphology_info:
             masked_layer = mask_mode == "local" or (
                 mask_mode == "alternate" and layer_idx is not None and layer_idx % 2 == 0
+            ) or (
+                mask_mode == "alternate_odd" and layer_idx is not None and layer_idx % 2 == 1
             )
             if masked_layer:
                 adj = morphology_info["attn_mask_adj"]  # (B, N, N), 1 = allowed

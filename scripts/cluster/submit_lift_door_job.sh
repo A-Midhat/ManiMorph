@@ -211,7 +211,7 @@ EXTRA_OPTS=(
 if [ -n "${MANIMORPH_ATTN_MASK_MODE:-}" ]; then
     EXTRA_OPTS+=(
         MODEL.TRANSFORMER.ATTN_MASK_MODE "$MANIMORPH_ATTN_MASK_MODE"
-        MODEL.GNN.OBJ_CONNECTIVITY all
+        MODEL.GNN.OBJ_CONNECTIVITY "${MANIMORPH_OBJ_CONNECTIVITY:-all}"
     )
 fi
 # Generic escape hatch for one-off diagnostics (e.g. a canary run's reduced

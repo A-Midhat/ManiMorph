@@ -82,6 +82,19 @@ def build_adjacency_matrix(edges, obs_mask, add_object_edges=True):
                     valid = valid_mask[:, node_idx] & valid_mask[:, obj_idx]
                     adj[valid, obj_idx, node_idx] = 1.0
                     adj[valid, node_idx, obj_idx] = 1.0
+        elif obj_connectivity == "eef":
+            # Connect to the last two valid robot nodes (hand, gripper). Robot
+            # nodes are packed from slot 0 with padding between the last one
+            # and the object slot, so they are located from the padding mask.
+            robot_valid = valid_mask[:, :obj_idx]
+            n_robot = robot_valid.sum(dim=1)  # (B,)
+            rank = robot_valid.long().cumsum(dim=1)  # 1-based rank of each valid node
+            for k in (0, 1):
+                target = (n_robot - k).unsqueeze(1)
+                hit = robot_valid & (rank == target) & (target > 0)  # (B, N-1), one hot or empty
+                hit = hit & valid_mask[:, obj_idx].unsqueeze(1)
+                adj[:, obj_idx, :obj_idx] = torch.maximum(adj[:, obj_idx, :obj_idx], hit.float())
+                adj[:, :obj_idx, obj_idx] = torch.maximum(adj[:, :obj_idx, obj_idx], hit.float())
         # "none": no object edges added
 
     return adj

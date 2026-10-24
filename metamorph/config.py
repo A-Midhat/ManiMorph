@@ -533,7 +533,11 @@ _C.MODEL.GNN.NHEAD = 2
 _C.MODEL.GNN.HEAD_DIM = 64
 _C.MODEL.GNN.DIM_FEEDFORWARD = 1024
 _C.MODEL.GNN.DROPOUT = 0.0
-_C.MODEL.GNN.OBJ_CONNECTIVITY = "gripper_hand"  # "gripper_hand", "all", "none"
+# "all": object node adjacent to every valid robot node; "eef": adjacent to the
+# last two valid robot nodes (hand, gripper), located from the padding mask;
+# "none": isolated. "gripper_hand" counts slots back from the object slot and
+# so lands on padding or a mid-arm link for any robot shorter than MAX_LIMBS-1.
+_C.MODEL.GNN.OBJ_CONNECTIVITY = "gripper_hand"  # "gripper_hand", "all", "eef", "none"
 
 # hyperparameters for transformers
 _C.MODEL.TRANSFORMER = CN()
@@ -673,8 +677,9 @@ _C.MODEL.TRANSFORMER.RODRIGUES_GRAD_CHECKPOINT = False
 # USE_SWAT_RE/FIX_ATTENTION already compute:
 #   "global"    -- no hard mask, every layer attends everywhere (default)
 #   "local"     -- every layer masked to kinematic neighbors (+ object node
-#                  connected to every limb, per MODEL.GNN.OBJ_CONNECTIVITY)
-#   "alternate" -- even layers masked, odd layers unmasked
+#                  edges per MODEL.GNN.OBJ_CONNECTIVITY)
+#   "alternate" -- layers 0, 2, 4 masked, layers 1, 3 unmasked
+#   "alternate_odd" -- layers 1, 3 masked, layers 0, 2, 4 unmasked
 _C.MODEL.TRANSFORMER.ATTN_MASK_MODE = "global"
 
 # --------------------------------------------------------------------------- #
