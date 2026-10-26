@@ -24,7 +24,7 @@ CONTROLLER_MODE=${4:-}
 RUN_ID=${5:-${MANIMORPH_CAMPAIGN:-}}
 
 if [ -z "$CONFIG_FILE" ] || [ -z "$SEED" ] || [ -z "$TASK" ] || [ -z "$CONTROLLER_MODE" ] || [ -z "$RUN_ID" ]; then
-    echo "Usage: sbatch submit_lift_door_job.sh <config.yaml> <seed> <door|lift> <osc|jnt|mixed> <run-id>" >&2
+    echo "Usage: sbatch submit_lift_door_job.sh <config.yaml> <seed> <door|lift|mrmt> <osc|jnt|mixed> <run-id>" >&2
     exit 1
 fi
 if [ ! -f "$CONFIG_FILE" ]; then
@@ -37,8 +37,16 @@ if ! [[ "$SEED" =~ ^[0-9]+$ ]]; then
 fi
 case "$TASK" in
     door|lift) ;;
+    mrmt)
+        # Multi-robot multi-task: the config's own ROBOSUITE block (5 robots x
+        # Door/Wipe/Lift, all OSC_POSE) is used as is.
+        if [ "$CONTROLLER_MODE" != "osc" ]; then
+            echo "Task mrmt uses the config's controllers and only accepts controller mode osc: $CONTROLLER_MODE" >&2
+            exit 1
+        fi
+        ;;
     *)
-        echo "Task must be door or lift: $TASK" >&2
+        echo "Task must be door, lift, or mrmt: $TASK" >&2
         exit 1
         ;;
 esac
@@ -213,12 +221,14 @@ case "$CONTROLLER_MODE" in
     mixed) CONTROLLERS_OVERRIDE='["OSC_POSE","JOINT_VELOCITY","OSC_POSE","JOINT_VELOCITY","OSC_POSE"]' ;;
 esac
 
-EXTRA_OPTS=(
-    ROBOSUITE.TRAINING_MORPHOLOGIES "$TRAINING_MORPHOLOGIES_OVERRIDE"
-    ROBOSUITE.ENV_NAMES "$ENV_NAMES_OVERRIDE"
-    ROBOSUITE.CONTROLLERS "$CONTROLLERS_OVERRIDE"
-    LOGGING.PROJECT "$WANDB_PROJECT_REQUEST"
-)
+EXTRA_OPTS=(LOGGING.PROJECT "$WANDB_PROJECT_REQUEST")
+if [ "$TASK" != "mrmt" ]; then
+    EXTRA_OPTS+=(
+        ROBOSUITE.TRAINING_MORPHOLOGIES "$TRAINING_MORPHOLOGIES_OVERRIDE"
+        ROBOSUITE.ENV_NAMES "$ENV_NAMES_OVERRIDE"
+        ROBOSUITE.CONTROLLERS "$CONTROLLERS_OVERRIDE"
+    )
+fi
 if [ "$ALGO" = "ppoplus" ]; then
     EXTRA_OPTS+=(PPO_PLUS.ENABLED True)
 fi
