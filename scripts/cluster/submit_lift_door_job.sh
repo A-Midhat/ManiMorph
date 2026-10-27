@@ -24,7 +24,7 @@ CONTROLLER_MODE=${4:-}
 RUN_ID=${5:-${MANIMORPH_CAMPAIGN:-}}
 
 if [ -z "$CONFIG_FILE" ] || [ -z "$SEED" ] || [ -z "$TASK" ] || [ -z "$CONTROLLER_MODE" ] || [ -z "$RUN_ID" ]; then
-    echo "Usage: sbatch submit_lift_door_job.sh <config.yaml> <seed> <door|lift|mrmt> <osc|jnt|mixed> <run-id>" >&2
+    echo "Usage: sbatch submit_lift_door_job.sh <config.yaml> <seed> <door|lift|wipe|mrmt> <osc|jnt|mixed> <run-id>" >&2
     exit 1
 fi
 if [ ! -f "$CONFIG_FILE" ]; then
@@ -36,7 +36,7 @@ if ! [[ "$SEED" =~ ^[0-9]+$ ]]; then
     exit 1
 fi
 case "$TASK" in
-    door|lift) ;;
+    door|lift|wipe) ;;
     mrmt)
         # Multi-robot multi-task: the config's own ROBOSUITE block (5 robots x
         # Door/Wipe/Lift, all OSC_POSE) is used as is.
@@ -46,7 +46,7 @@ case "$TASK" in
         fi
         ;;
     *)
-        echo "Task must be door, lift, or mrmt: $TASK" >&2
+        echo "Task must be door, lift, wipe, or mrmt: $TASK" >&2
         exit 1
         ;;
 esac
@@ -214,6 +214,7 @@ TRAINING_MORPHOLOGIES_OVERRIDE='["Panda","UR5e","Kinova3","IIWA","Jaco"]'
 case "$TASK" in
     door) ENV_NAMES_OVERRIDE='["Door","Door","Door","Door","Door"]' ;;
     lift) ENV_NAMES_OVERRIDE='["Lift","Lift","Lift","Lift","Lift"]' ;;
+    wipe) ENV_NAMES_OVERRIDE='["Wipe","Wipe","Wipe","Wipe","Wipe"]' ;;
 esac
 case "$CONTROLLER_MODE" in
     osc)   CONTROLLERS_OVERRIDE='["OSC_POSE","OSC_POSE","OSC_POSE","OSC_POSE","OSC_POSE"]' ;;
