@@ -74,7 +74,7 @@ class MLPModel(nn.Module):
 
 # J: Max num joints between two limbs. 1 for 2D envs, 2 for unimal
 class TransformerModel(nn.Module):
-    def __init__(self, obs_space, decoder_out_dim, extra_node_in_dim=0):
+    def __init__(self, obs_space, decoder_out_dim, extra_node_in_dim=0, final_norm=False):
         super(TransformerModel, self).__init__()
 
         self.decoder_out_dim = decoder_out_dim
@@ -181,7 +181,8 @@ class TransformerModel(nn.Module):
                              if self.model_args.FIX_ATTENTION else None),
             )
             self.transformer_encoder = TransformerEncoder(
-                encoder_layers, self.model_args.NLAYERS, norm=None,
+                encoder_layers, self.model_args.NLAYERS,
+                norm=nn.LayerNorm(self.d_model) if final_norm else None,
             )
 
         # Map encoded observations to per node action mu or critic value
@@ -932,7 +933,10 @@ class QNet(nn.Module):
         super().__init__()
         self.seq_len = cfg.MODEL.MAX_LIMBS
         self.node_out_dim = node_out_dim
-        self.net = TransformerModel(obs_space, 1, extra_node_in_dim=node_out_dim)
+        self.net = TransformerModel(
+            obs_space, 1, extra_node_in_dim=node_out_dim,
+            final_norm=cfg.PPO_PLUS.CRITIC_FINAL_NORM,
+        )
 
     def forward(self, obs_nodes, act, act_mask, obs_mask, obs_context, obs_env, obs_cm_mask,
                 morphology_info, unimal_ids=None):
@@ -989,6 +993,40 @@ class TanhGaussian:
         return self.dist.entropy()
 
 
+class UnboundedGaussian:
+    """Plain Gaussian actor with a = u: `TanhGaussian`'s interface without the squash.
+
+    Used when `PPO_PLUS.BOUND_ACTIONS` is off; the env wrapper clips the action
+    to its box, as it does for the PPO baseline.
+    """
+
+    def __init__(self, mean, std):
+        self.dist = Normal(mean, std)
+
+    @property
+    def loc(self):
+        return self.dist.mean
+
+    @property
+    def stddev(self):
+        return self.dist.stddev
+
+    def sample_pre(self):
+        return self.dist.sample()
+
+    def sample(self):
+        return self.sample_pre()
+
+    def log_prob_pre(self, u):
+        return self.dist.log_prob(u)
+
+    def log_prob(self, act):
+        return self.dist.log_prob(act)
+
+    def entropy(self):
+        return self.dist.entropy()
+
+
 class ActorCriticPlus(nn.Module):
     """PPO+ actor-critic: tanh-Gaussian actor, `PPO_PLUS.NUM_CRITICS` Q nets, log-temperature.
 
@@ -1013,6 +1051,7 @@ class ActorCriticPlus(nn.Module):
         self.log_std_min = args.LOG_STD_MIN
         self.log_std_max = args.LOG_STD_MAX
         self.state_dependent_std = args.STATE_DEPENDENT_STD
+        self.bound_actions = args.BOUND_ACTIONS
 
         if self.state_dependent_std:
             self.mu_net = TransformerModel(obs_space, 2 * self.node_out_dim)
@@ -1057,7 +1096,8 @@ class ActorCriticPlus(nn.Module):
             mean = out
             log_std = self.log_std.expand(batch_size, -1)
         log_std = log_std.clamp(self.log_std_min, self.log_std_max)
-        return TanhGaussian(mean, log_std.exp()), unpacked
+        head = TanhGaussian if self.bound_actions else UnboundedGaussian
+        return head(mean, log_std.exp()), unpacked
 
     @staticmethod
     def masked_log_prob(pi, u, act_mask):
@@ -1068,11 +1108,11 @@ class ActorCriticPlus(nn.Module):
 
     @torch.no_grad()
     def act(self, obs, unimal_ids=None, deterministic=False):
-        """Returns `(act, pre_act, logp)` with act = tanh(pre_act)."""
+        """Returns `(act, pre_act, logp)` with act = tanh(pre_act), or act = pre_act unbounded."""
         pi, (_, _, act_mask, *_) = self.policy(obs, unimal_ids)
         u = pi.dist.mean if deterministic else pi.sample_pre()
         logp, _ = self.masked_log_prob(pi, u, act_mask)
-        return torch.tanh(u), u, logp
+        return (torch.tanh(u) if self.bound_actions else u), u, logp
 
     def log_prob_pre(self, obs, pre_act, unimal_ids=None):
         """Differentiable `(logp, n_valid, pi)` of the stored pre-squash sample."""
