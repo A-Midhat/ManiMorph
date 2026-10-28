@@ -412,6 +412,13 @@ _C.PPO.VIDEO_LENGTH = 1000
 
 # Path to load model from
 _C.PPO.CHECKPOINT_PATH = ""
+# Continue a run across Slurm jobs: with RESUME on, the trainer loads
+# OUT_DIR/RESUME_FILE if present, writes it every RESUME_PERIOD iterations and on
+# SIGTERM/SIGUSR1, and after a signal stops with exit code 3 once the file is
+# written (metamorph/algos/ppo/resume.py).
+_C.PPO.RESUME = False
+_C.PPO.RESUME_PERIOD = 50
+_C.PPO.RESUME_FILE = "resume.pt"
 
 _C.PPO.EARLY_EXIT = False
 
@@ -829,6 +836,14 @@ _C.PPO_PLUS.CRITIC_MAX_GRAD_NORM = 0.0
 _C.PPO_PLUS.ADV_NORM = False
 _C.PPO_PLUS.LR_SCHEDULE = False
 _C.PPO_PLUS.KL_EARLY_STOP = False
+# Actor outputs a = tanh(u) with the Jacobian in the log-density (the paper's
+# bounded policy). False: a = u from a plain Gaussian, clipped by the env like
+# the PPO baseline; the ingredient ablation's "no action bounding" arm.
+_C.PPO_PLUS.BOUND_ACTIONS = True
+# LayerNorm on the critic encoders' output (transformer encoder only; the
+# Rodrigues blocks are post-norm already). The arm for the unnormalized
+# residual-stream hypothesis on the Q critics.
+_C.PPO_PLUS.CRITIC_FINAL_NORM = False
 
 
 

@@ -6,6 +6,17 @@ import numpy as np
 from metamorph.config import cfg
 
 
+def _reward_window():
+    return deque(maxlen=10)
+
+
+def _task_stats():
+    return {
+        "reward": [],        # history of mean rewards for this task across morphs
+        "success_rate": [],  # history of mean success rates for this task across morphs
+    }
+
+
 class AgentMeter:
     def __init__(self, name):
         self.name = name
@@ -21,7 +32,7 @@ class AgentMeter:
         self.mean_max_rew = []
         self.mean_median_rew = []
 
-        self.ep_rew = defaultdict(lambda: deque(maxlen=10))
+        self.ep_rew = defaultdict(_reward_window)
         self.ep_pos = deque(maxlen=10)
         self.ep_vel = deque(maxlen=10)
         self.ep_metric = deque(maxlen=10)
@@ -32,9 +43,23 @@ class AgentMeter:
         self.ep_success = deque(maxlen=10)
         self.success_history = []
         self.total_success = 0
-        self.first_success_iter = None 
+        self.first_success_iter = None
+
         # stores original config index (Populated by TrainMeter)
         self.morph_config_index = None
+
+    # The resume file carries the meter; a defaultdict over a lambda does not
+    # pickle, so `ep_rew` travels as a plain dict.
+    def __getstate__(self):
+        state = self.__dict__.copy()
+        state["ep_rew"] = dict(self.ep_rew)
+        return state
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        ep_rew = defaultdict(_reward_window)
+        ep_rew.update(state["ep_rew"])
+        self.ep_rew = ep_rew
 
 
     def add_ep_info(self, infos, cur_iter=None):
@@ -207,11 +232,9 @@ class TrainMeter:
         # This map is needed by save_sampled_agent_seq in ppo.py
         # It's populated when add_ep_info sees 'morph_config_index' in info
         
-        # MR-MT: Per-task aggregated statistics
-        self.per_task_stats = defaultdict(lambda: {
-            "reward": [], # History of mean rewards for this task (across all morphs)
-            "success_rate": [] # History of mean success rates for this task (across all morphs)
-        })
+        # MR-MT: Per-task aggregated statistics. A module-level factory rather
+        # than a lambda so the meter pickles into the resume file.
+        self.per_task_stats = defaultdict(_task_stats)
         self.morph_name2cfg_idx_map = {}
 
 

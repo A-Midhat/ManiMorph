@@ -5,6 +5,7 @@
 #SBATCH --job-name=manimorph-liftdoor
 #SBATCH --output=logs/%x-%j.out
 #SBATCH --error=logs/%x-%j.err
+#SBATCH --signal=B:TERM@900
 
 set -eEuo pipefail
 export PYTHONDONTWRITEBYTECODE=1
@@ -99,22 +100,39 @@ fi
 
 OUTPUT_ROOT=${MANIMORPH_OUTPUT_ROOT:-$SCRATCH/manimorph-runs}
 OUT_DIR="$OUTPUT_ROOT/$RUN_ID/$TASK/$CONTROLLER_MODE/$METHOD/seed_$SEED"
+# MANIMORPH_RESUME=1: the run may continue across jobs. A later job of the same
+# run reuses OUT_DIR and starts from OUT_DIR/resume.pt (metamorph/algos/ppo/resume.py);
+# the trainer saves that file periodically and on the TERM that Slurm sends
+# 15 min before the time limit (--signal above), then exits 3 = paused.
+RESUME_MODE=${MANIMORPH_RESUME:-0}
 if [ -e "$OUT_DIR" ]; then
-    echo "Refusing to overwrite existing output: $OUT_DIR" >&2
-    exit 1
+    if [ "$RESUME_MODE" = "1" ] && [ ! -e "$OUT_DIR/COMPLETED" ]; then
+        echo "Resuming in existing output: $OUT_DIR"
+    else
+        echo "Refusing to overwrite existing output: $OUT_DIR" >&2
+        exit 1
+    fi
 fi
 # Slurm's own log directory. Relative to the checkout by default; clusters where
 # $HOME is read-only on compute nodes (Trillium) point it into $SCRATCH and pass
 # matching --output/--error at submission.
 LOGS_DIR=${MANIMORPH_LOGS_DIR:-logs}
 mkdir -p "$(dirname "$OUT_DIR")" "$LOGS_DIR"
-mkdir "$OUT_DIR"
+mkdir -p "$OUT_DIR"
 
 RUN_COMPLETED=0
+RUN_PAUSED=0
 TERMINATION_SIGNAL=""
+TRAIN_PID=""
 
 on_signal() {
     TERMINATION_SIGNAL=$1
+    if [ -n "$TRAIN_PID" ] && kill -0 "$TRAIN_PID" 2>/dev/null; then
+        # Hand the signal to the trainer and let it finish the iteration and
+        # write the resume file; the wait below collects its exit code.
+        kill -TERM "$TRAIN_PID" 2>/dev/null || true
+        return
+    fi
     exit "$2"
 }
 
@@ -126,11 +144,13 @@ on_exit() {
 
     if [ "$shell_rc" -eq 0 ] && [ "$RUN_COMPLETED" -eq 1 ]; then
         completed=true
+    elif [ "$shell_rc" -eq 0 ] && [ "$RUN_PAUSED" -eq 1 ]; then
+        completed=false
     elif [ "$effective_rc" -eq 0 ]; then
         effective_rc=1
     fi
 
-    rm -f "$OUT_DIR/RUNNING" "$OUT_DIR/COMPLETED" "$OUT_DIR/FAILED"
+    rm -f "$OUT_DIR/RUNNING" "$OUT_DIR/COMPLETED" "$OUT_DIR/FAILED" "$OUT_DIR/PAUSED"
     printf \
         'exit_code=%s\nshell_exit_code=%s\ntraining_completed=%s\ntermination_signal=%s\nfinished_utc=%s\n' \
         "$effective_rc" \
@@ -141,6 +161,8 @@ on_exit() {
         > "$OUT_DIR/exit_status.txt"
     if [ "$completed" = true ]; then
         touch "$OUT_DIR/COMPLETED"
+    elif [ "$RUN_PAUSED" -eq 1 ]; then
+        touch "$OUT_DIR/PAUSED"
     else
         touch "$OUT_DIR/FAILED"
     fi
@@ -313,11 +335,36 @@ echo "Git: $CURRENT_BRANCH @ $CURRENT_COMMIT"
 echo "Output: $OUT_DIR"
 echo "W&B: $WANDB_PROJECT_REQUEST ($WANDB_MODE_REQUEST)"
 
+if [ "$RESUME_MODE" = "1" ]; then
+    EXTRA_OPTS+=(PPO.RESUME True)
+fi
+
+# Run the trainer as a child so a TERM to this shell can be forwarded to it
+# (bash defers traps while a foreground command runs).
+set +e
 python -u tools/train_ppo.py \
     --cfg "$CONFIG_FILE" \
     RNG_SEED "$SEED" \
     OUT_DIR "$OUT_DIR" \
     DEVICE cuda:0 \
-    "${EXTRA_OPTS[@]}"
+    "${EXTRA_OPTS[@]}" &
+TRAIN_PID=$!
+wait "$TRAIN_PID"
+TRAIN_RC=$?
+while kill -0 "$TRAIN_PID" 2>/dev/null; do
+    # `wait` returned early because of the trap; collect the real exit code.
+    wait "$TRAIN_PID"
+    TRAIN_RC=$?
+done
+set -e
+TRAIN_PID=""
+
+if [ "$TRAIN_RC" -eq 3 ] && [ "$RESUME_MODE" = "1" ]; then
+    RUN_PAUSED=1
+    echo "Paused: resume file written in $OUT_DIR; submit the next segment with MANIMORPH_RESUME=1"
+    exit 0
+elif [ "$TRAIN_RC" -ne 0 ]; then
+    exit "$TRAIN_RC"
+fi
 
 RUN_COMPLETED=1

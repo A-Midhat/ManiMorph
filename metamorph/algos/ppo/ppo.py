@@ -24,10 +24,15 @@ from .envs import set_ob_rms
 from .inherit_weight import restore_from_checkpoint
 from .model import ActorCritic
 from .model import Agent
+from . import resume
 
 
-def _init_wandb(num_params=None):
-    """Initialize a run with metadata supplied by the cluster launcher."""
+def _init_wandb(num_params=None, run_id=None):
+    """Initialize a run with metadata supplied by the cluster launcher.
+
+    `run_id` continues an existing run (a resumed job); offline segments with the
+    same id are merged by `wandb sync`.
+    """
     metadata = {
         "method": os.environ.get("MANIMORPH_METHOD"),
         "controller": os.environ.get("MANIMORPH_CONTROLLER"),
@@ -60,6 +65,7 @@ def _init_wandb(num_params=None):
         job_type=os.environ.get("WANDB_JOB_TYPE") or "train",
         tags=tags or None,
         config=run_config,
+        **({"id": run_id, "resume": "allow"} if run_id else {}),
     )
 
 
@@ -95,6 +101,8 @@ class PPO:
         self.lr_scale = [1. for _ in self.optimizer.param_groups]
 
         self.train_meter = TrainMeter()
+        self.resume_state = resume.load_file()
+        resume.install_pause_handler(self)
 
         # ----------------------
         # Setup logging backend:
@@ -103,7 +111,8 @@ class PPO:
         # ----------------------
         if hasattr(cfg, "LOGGING") and cfg.LOGGING.get("USE_WANDB", False):
             self.logger_backend = "wandb"
-            self.logger = _init_wandb(num_params=mu.num_params(self.actor_critic))
+            self.logger = _init_wandb(num_params=mu.num_params(self.actor_critic),
+                                      run_id=(self.resume_state or {}).get("wandb_run_id"))
         else:
             self.logger_backend = "tensorboard"
             #from torch.utils import tensorboard
@@ -151,7 +160,8 @@ class PPO:
         all_tasks_in_cfg = cfg.ROBOSUITE.ENV_NAMES
         task_id_map = torch.tensor([unique_tasks.index(task) for task in all_tasks_in_cfg], device=self.device)
         # --- END FIX ---
-        for cur_iter in range(cfg.PPO.MAX_ITERS):
+        start_iter = resume.apply(self, self.resume_state)
+        for cur_iter in range(start_iter, cfg.PPO.MAX_ITERS):
 
             if cfg.PPO.EARLY_EXIT and cur_iter >= cfg.PPO.EARLY_EXIT_MAX_ITERS:
                 break
@@ -268,6 +278,9 @@ class PPO:
 
             if cur_iter % 100 == 0:
                 self.save_model(cur_iter)
+
+            if resume.end_of_iteration(self, cur_iter):
+                return
 
         print("Finished Training: {}".format(self.file_prefix))
 

@@ -23,6 +23,7 @@ from metamorph.utils.meter import TrainMeter
 from .envs import make_vec_envs
 from .model import ActorCriticPlus
 from .ppo import PPO, _init_wandb
+from . import resume
 from .ppo_plus_buffer import ReplayBufferPlus, RolloutBufferPlus
 from .ppo_plus_utils import (
     critic_minibatch_indices,
@@ -76,9 +77,12 @@ class PPOPlus(PPO):
         self.rng = np.random.default_rng(cfg.RNG_SEED + 1_000_003)
 
         self.train_meter = TrainMeter()
+        self.resume_state = resume.load_file()
+        resume.install_pause_handler(self)
         if hasattr(cfg, "LOGGING") and cfg.LOGGING.get("USE_WANDB", False):
             self.logger_backend = "wandb"
-            self.logger = _init_wandb(num_params=mu.num_params(self.actor_critic))
+            self.logger = _init_wandb(num_params=mu.num_params(self.actor_critic),
+                                      run_id=(self.resume_state or {}).get("wandb_run_id"))
         else:
             self.logger_backend = "tensorboard"
             from torch.utils.tensorboard import SummaryWriter
@@ -109,7 +113,8 @@ class PPOPlus(PPO):
         task_id_map = torch.tensor(
             [unique_tasks.index(task) for task in cfg.ROBOSUITE.ENV_NAMES], device=self.device
         )
-        for cur_iter in range(cfg.PPO.MAX_ITERS):
+        start_iter = resume.apply(self, self.resume_state)
+        for cur_iter in range(start_iter, cfg.PPO.MAX_ITERS):
             if cfg.PPO.EARLY_EXIT and cur_iter >= cfg.PPO.EARLY_EXIT_MAX_ITERS:
                 break
 
@@ -180,6 +185,9 @@ class PPOPlus(PPO):
 
             if cur_iter % 100 == 0:
                 self.save_model(cur_iter)
+
+            if resume.end_of_iteration(self, cur_iter):
+                return
 
         print("Finished Training: {}".format(self.file_prefix))
 

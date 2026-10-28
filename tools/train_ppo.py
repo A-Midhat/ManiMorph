@@ -294,12 +294,18 @@ def ppo_train():
             trainer = PPO()
 
         trainer.train()
-        hparams = get_hparams()
-        trainer.save_rewards(hparams=hparams)
-        trainer.save_model(-1)
-        if trainer.logger_backend == "tensorboard":
-            cleanup_tensorboard()
-        training_succeeded = True
+        if getattr(trainer, "paused", False):
+            # The resume file is written; a later job continues from it.
+            training_succeeded = True
+        else:
+            hparams = get_hparams()
+            trainer.save_rewards(hparams=hparams)
+            trainer.save_model(-1)
+            if trainer.logger_backend == "tensorboard":
+                cleanup_tensorboard()
+            from metamorph.algos.ppo.resume import cleanup as cleanup_resume
+            cleanup_resume()
+            training_succeeded = True
     finally:
         if trainer is not None:
             try:
@@ -309,6 +315,9 @@ def ppo_train():
                     trainer.logger.finish(exit_code=0 if training_succeeded else 1)
                 else:
                     trainer.logger.close()
+    if trainer is not None and getattr(trainer, "paused", False):
+        from metamorph.algos.ppo.resume import PAUSE_EXIT_CODE
+        sys.exit(PAUSE_EXIT_CODE)
 
 
 def main():
