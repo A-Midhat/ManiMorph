@@ -230,6 +230,18 @@ if [ "$TASK" != "mrmt" ]; then
         ROBOSUITE.CONTROLLERS "$CONTROLLERS_OVERRIDE"
     )
 fi
+# Jaco's default three-finger hand lifts the cube only from an off-centre
+# approach the Lift reward never rewards; a parallel gripper on the Jaco slot
+# (5th of each five-robot block) removes that. Wipe ignores it (WipingGripper).
+if [ -n "${MANIMORPH_JACO_GRIPPER:-}" ]; then
+    j="\"$MANIMORPH_JACO_GRIPPER\""
+    if [ "$TASK" = "mrmt" ]; then
+        GRIPPER_TYPES_OVERRIDE="[None,None,None,None,$j,None,None,None,None,$j,None,None,None,None,$j]"
+    else
+        GRIPPER_TYPES_OVERRIDE="[None,None,None,None,$j]"
+    fi
+    EXTRA_OPTS+=(ROBOSUITE.GRIPPER_TYPES "$GRIPPER_TYPES_OVERRIDE")
+fi
 if [ "$ALGO" = "ppoplus" ]; then
     EXTRA_OPTS+=(PPO_PLUS.ENABLED True)
 fi
