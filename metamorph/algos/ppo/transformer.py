@@ -128,12 +128,11 @@ class TransformerEncoderLayerResidual(nn.Module):
         if cfg.MODEL.TRANSFORMER.USE_MORPHOLOGY_INFO_IN_ATTENTION:
             # (batch_size, seq_len, seq_len, feat_dim) -> (batch_size, seq_len, seq_len, num_head)
             src_mask = self.connectivity_encoder(morphology_info['connectivity'])
-            # (batch_size, seq_len, seq_len, num_head) -> (batch_size * num_head, seq_len, seq_len)
-            # stack the embedding for each head in the first dimension
-            src_mask = torch.cat([src_mask[:, :, :, i] for i in range(src_mask.size(-1))], 0)
+            # MultiheadAttention flattens (sample, head), not (head, sample).
+            src_mask = src_mask.permute(0, 3, 1, 2).flatten(0, 1)
         elif cfg.MODEL.TRANSFORMER.USE_SWAT_RE:
             src_mask = self.RE_encoder(morphology_info['SWAT_RE'])
-            src_mask = torch.cat([src_mask[:, :, :, i] for i in range(src_mask.size(-1))], 0)
+            src_mask = src_mask.permute(0, 3, 1, 2).flatten(0, 1)
 
         if context is not None:
             # fixed attention
@@ -156,4 +155,3 @@ class TransformerEncoderLayerResidual(nn.Module):
             return src, attn_weights
         else:
             return src
-        

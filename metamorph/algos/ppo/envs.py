@@ -1,4 +1,5 @@
 import time
+import importlib
 from collections import defaultdict
 from collections import deque
 import gym
@@ -21,6 +22,28 @@ from metamorph.envs.wrappers.robosuite_wrappers import RobosuiteSampleWrapper
 from metamorph.envs.wrappers.select_keys import SelectKeysWrapper
 # from modular.wrappers import ModularObservationPadding, ModularActionPadding
 # TODO: move it to task.py for better SoC approach
+def _register_external_robots(robot_names):
+    module_name = cfg.ROBOSUITE.ROBOT_ADAPTER_MODULE
+    if not module_name:
+        return
+    from robosuite.models.robots.robot_model import REGISTERED_ROBOTS
+    from robosuite.robots import ROBOT_CLASS_MAPPING
+    for robot in get_list_cfg(robot_names):
+        if robot in REGISTERED_ROBOTS and robot in ROBOT_CLASS_MAPPING:
+            continue
+        try:
+            adapter = importlib.import_module(module_name)
+        except ImportError as error:
+            raise ImportError(
+                f"Robot {robot!r} requires adapter module {module_name!r}. "
+                "Install the audited model bundle and make its module importable "
+                "on this machine; a YAML robot name alone does not install assets."
+            ) from error
+        adapter.register(robot)
+        if robot not in REGISTERED_ROBOTS or robot not in ROBOT_CLASS_MAPPING:
+            raise ValueError(f"Adapter {module_name!r} did not register robot {robot!r}")
+
+
 def _build_inner_robosuite_stack(config_dict):
     """
     Builds the Robosuite environment stack for 
@@ -31,6 +54,9 @@ def _build_inner_robosuite_stack(config_dict):
     Returns:
         gym.Env: The top wrapper of the built stack (e.g., SelectKeysWrapper).
     """
+    if cfg.MODEL.OBSERVATION_SCHEMA == 'v2' and cfg.MODEL.TYPE == 'mlp':
+        raise ValueError("v2 schema requires the node-centric transformer/GNN stack")
+    _register_external_robots(config_dict['robot_names'])
     # Pass all necessary arguments from the config_dict
     base_env = RobosuiteEnvWrapper(
         env_name=config_dict['env_name'],
@@ -367,7 +393,7 @@ class TimeLimitMask(gym.Wrapper):
         if (
             done
             and self.env._max_episode_steps == self.env._elapsed_steps
-            and info.get("terminal_reason") != "success"
+            and info.get("terminal_reason") in (None, "horizon")
         ):
             info["timeout"] = True
         return obs, rew, done, info

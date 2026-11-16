@@ -10,6 +10,7 @@ import robosuite
 from robosuite.controllers import load_controller_config
 
 from metamorph.algos.ppo.ppo import PPO
+from metamorph.algos.ppo.envs import _register_external_robots
 from metamorph.algos.spo.spo import SPO
 from metamorph.config import cfg
 from metamorph.config import dump_cfg
@@ -38,6 +39,8 @@ def calculate_max_limbs_joints_robosuite():
     morphs = cfg.ROBOSUITE.TRAINING_MORPHOLOGIES # can't be empty because of the maybn_infer_morphs()
     env_names = cfg.ROBOSUITE.ENV_NAMES
     controllers = cfg.ROBOSUITE.CONTROLLERS 
+    for robots in morphs:
+        _register_external_robots(robots)
     # VERY BASIC SOLUTION TO FIND THE MAX LIMBS AND JOINTS
     # we will need to instantiate simple envs for this 
     # Could use sim but no need since this would take 1s to calc 
@@ -46,7 +49,9 @@ def calculate_max_limbs_joints_robosuite():
         "ignore_done": True, "use_camera_obs": False, 
         "control_freq": 20, "horizon": 10
         }
-    max_l, max_j = ru.max_limbs_joints(morphs,  env_names, controllers, common_args)
+    max_l, max_j = ru.max_limbs_joints(
+        morphs, env_names, controllers, common_args,
+        gripper_types=cfg.ROBOSUITE.GRIPPER_TYPES)
     # HARD CODED: 
     # limbs calc (base + joints + gripper) i.e. Panda becomes 9 instead of just 7 
     # robosuite actions depends on the controller , i.e. osc_pose 6 + gripper dim, joint_velocisity 7 + gripper
@@ -257,6 +262,8 @@ def parse_args():
     parser.add_argument(
         "--no_context_in_state", action="store_true"
     )
+    parser.add_argument("--resource-gate-iters", type=int, default=0,
+                        help="Stop after N full-size PPO iterations; retain the training LR schedule")
     parser.add_argument(
         "opts",
         help="See morphology/core/config.py for all options",
@@ -326,6 +333,16 @@ def main():
 
     # Set cfg options which are inferred
     set_cfg_options()
+    if args.resource_gate_iters < 0:
+        raise ValueError("--resource-gate-iters must be non-negative")
+    if args.resource_gate_iters:
+        if args.resource_gate_iters > cfg.PPO.MAX_ITERS:
+            raise ValueError("Resource gate exceeds configured training budget")
+        cfg.PPO.EARLY_EXIT = True
+        cfg.PPO.EARLY_EXIT_MAX_ITERS = args.resource_gate_iters
+        cfg.PPO.EARLY_EXIT_STATE_ACTION_PAIRS = float(
+            args.resource_gate_iters * cfg.PPO.TIMESTEPS * cfg.PPO.NUM_ENVS)
+        cfg.LOG_PERIOD = 1
     os.makedirs(cfg.OUT_DIR, exist_ok=True)
 
     # Save the config

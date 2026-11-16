@@ -54,8 +54,43 @@ def _init_wandb():
     )
 
 
+def _validate_training_dropout():
+    """Reject unreplayed stochastic layers only at the PPO training entry point."""
+    if cfg.MODEL.TYPE not in ("transformer", "gnn"):
+        return
+    model = cfg.MODEL.TRANSFORMER
+    if model.EMBEDDING_DROPOUT and not model.CONSISTENT_DROPOUT:
+        raise ValueError(
+            "PPO training requires MODEL.TRANSFORMER.EMBEDDING_DROPOUT=False "
+            "or CONSISTENT_DROPOUT=True with rollout mask replay. Resampled "
+            "dropout invalidates unchanged-policy likelihood comparisons."
+        )
+
+    transformer_active = (
+        (cfg.MODEL.TYPE == "transformer" and model.NLAYERS > 0)
+        or (model.FIX_ATTENTION and model.CONTEXT_ENCODER == "transformer"
+            and model.CONTEXT_LAYER > 0)
+        or ((model.HYPERNET or model.USE_HN_TASK)
+            and model.HN_CONTEXT_ENCODER == "transformer"
+            and model.HN_CONTEXT_LAYER_NUM > 0)
+    )
+    if transformer_active and model.DROPOUT > 0:
+        raise ValueError(
+            "PPO training requires MODEL.TRANSFORMER.DROPOUT=0 for active "
+            "transformer/context layers: their dropout masks are not replayed. "
+            "CONSISTENT_DROPOUT covers embedding dropout only."
+        )
+    if (cfg.MODEL.TYPE == "gnn" and cfg.MODEL.GNN.NUM_LAYERS > 0
+            and cfg.MODEL.GNN.DROPOUT > 0):
+        raise ValueError(
+            "PPO training requires MODEL.GNN.DROPOUT=0: GNN dropout masks "
+            "are not replayed. CONSISTENT_DROPOUT covers embedding dropout only."
+        )
+
+
 class PPO:
     def __init__(self, print_model=True):
+        _validate_training_dropout()
         # Create vectorized envs
         self.envs = make_vec_envs()
         self.file_prefix = cfg.ENV_NAME
@@ -143,17 +178,23 @@ class PPO:
         all_tasks_in_cfg = cfg.ROBOSUITE.ENV_NAMES
         task_id_map = torch.tensor([unique_tasks.index(task) for task in all_tasks_in_cfg], device=self.device)
         # --- END FIX ---
+        needs_pair_ids = (
+            cfg.MODEL.TRANSFORMER.PER_NODE_EMBED
+            or cfg.MODEL.TRANSFORMER.USE_HN_TASK
+            or cfg.MODEL.TASK_LATE_FUSION
+            or bool(cfg.PPO.TASK_ENTROPY_COEFS)
+        )
         for cur_iter in range(cfg.PPO.MAX_ITERS):
 
             if cfg.PPO.EARLY_EXIT and cur_iter >= cfg.PPO.EARLY_EXIT_MAX_ITERS:
                 break
 
+            iteration_start = time.perf_counter()
             lr = ou.get_iter_lr(cur_iter)
             ou.set_lr(self.optimizer, lr, self.lr_scale)
 
             for step in range(cfg.PPO.TIMESTEPS):
-                # if cfg.MODEL.TRANSFORMER.PER_NODE_EMBED:
-                if cfg.MODEL.TRANSFORMER.PER_NODE_EMBED or cfg.MODEL.TRANSFORMER.USE_HN_TASK:
+                if needs_pair_ids:
                     unimal_ids = self.envs.get_unimal_idx()
                 else:
                     unimal_ids = [0 for _ in range(cfg.PPO.NUM_ENVS)]
@@ -186,7 +227,7 @@ class PPO:
                                 dropout_mask_v, dropout_mask_mu, unimal_ids_cpu)
                 obs = next_obs
 
-            if cfg.MODEL.TRANSFORMER.PER_NODE_EMBED or cfg.MODEL.TRANSFORMER.USE_HN_TASK:
+            if needs_pair_ids:
                 unimal_ids = self.envs.get_unimal_idx()
             else:
                 unimal_ids = [0 for _ in range(cfg.PPO.NUM_ENVS)]
@@ -203,7 +244,22 @@ class PPO:
             self.buffer.compute_returns(next_val)
             # self.train_on_batch(cur_iter)
             # Pass the task_id_map to train_on_batch
-            self.train_on_batch(cur_iter, task_id_map)
+            update_start = time.perf_counter()
+            optimizer_steps = self.train_on_batch(cur_iter, task_id_map)
+            update_seconds = time.perf_counter() - update_start
+            resource_metrics = {
+                "Resource/rollout_seconds": update_start - iteration_start,
+                "Resource/update_seconds": update_seconds,
+            }
+            if self.device.type == 'cuda':
+                resource_metrics.update({
+                    "Resource/peak_allocated_GiB": torch.cuda.max_memory_allocated(self.device) / 2**30,
+                    "Resource/peak_reserved_GiB": torch.cuda.max_memory_reserved(self.device) / 2**30,
+                })
+            self.log_metric(resource_metrics, self.env_steps_done(cur_iter))
+            print(f"PPO update {cur_iter}: optimizer_steps={optimizer_steps}, "
+                  f"rollout_s={resource_metrics['Resource/rollout_seconds']:.2f}, "
+                  f"update_s={update_seconds:.2f}", flush=True)
             self.save_sampled_agent_seq(cur_iter)
 
             self.train_meter.update_mean()
@@ -320,6 +376,13 @@ class PPO:
     # def train_on_batch(self, cur_iter):
     # Add task_id_map as an argument
     def train_on_batch(self, cur_iter, task_id_map):
+        """Optimize a rollout, returning the number of completed optimizer steps.
+
+        KL protection can shorten an update, but must not silently skip an
+        entire rollout. A pre-update KL mismatch needs investigation, not a
+        forced step or a relaxed threshold.
+        """
+        optimizer_steps = 0
 
         if cfg.PPO.USE_SYMLOG_CRITIC:
             # Critic values are in symlog space; convert to original for advantages
@@ -348,8 +411,23 @@ class PPO:
 
                 if cfg.PPO.KL_TARGET_COEF is not None and approx_kl > cfg.PPO.KL_TARGET_COEF * 0.01:
                     self.train_meter.add_train_stat("approx_kl", approx_kl)
+                    self.log_metric({
+                        "approx_kl": approx_kl,
+                        "PPO/optimizer_steps": optimizer_steps,
+                        "PPO/kl_early_stop": 1,
+                    }, self.env_steps_done(cur_iter))
+                    if optimizer_steps == 0:
+                        raise RuntimeError(
+                            f"PPO iteration {cur_iter} completed zero optimizer steps: "
+                            f"KL early stop at epoch {i + 1}, batch {j + 1} "
+                            f"(approx_kl={approx_kl:.6g}, "
+                            f"threshold={cfg.PPO.KL_TARGET_COEF * 0.01:.6g}). "
+                            "Check unchanged-policy log probabilities, dropout "
+                            "mode/mask replay, sample/head attention packing, "
+                            "and stored rollout inputs. KL protection remains enabled."
+                        )
                     print(f'early stop iter {cur_iter} at epoch {i + 1}/{cfg.PPO.EPOCHS}, batch {j + 1} with approx_kl {approx_kl}')
-                    return
+                    return optimizer_steps
 
                 surr1 = ratio * batch["adv"]
                 surr2 = torch.clamp(ratio, 1.0 - clip_ratio, 1.0 + clip_ratio)
@@ -400,6 +478,7 @@ class PPO:
                     "grad_norm": norm.item()
                 }, self.env_steps_done(cur_iter))
                 self.optimizer.step()
+                optimizer_steps += 1
 
                 # Optionally, you can log weight and gradient histograms
                 if cfg.SAVE_HIST_WEIGHTS:
@@ -409,6 +488,18 @@ class PPO:
                         if weight.grad is not None:
                             self.log_metric({f"gradients/{name}": wandb.Histogram(weight.grad.cpu().detach().numpy())
                                              } if self.logger_backend == "wandb" else {f"gradients/{name}": weight.grad.cpu().detach().numpy()}, self.env_steps_done(cur_iter))
+
+        self.log_metric({
+            "PPO/optimizer_steps": optimizer_steps,
+            "PPO/kl_early_stop": 0,
+        }, self.env_steps_done(cur_iter))
+        if optimizer_steps == 0:
+            raise RuntimeError(
+                f"PPO iteration {cur_iter} completed zero optimizer steps: "
+                "no minibatches were optimized. Check PPO.EPOCHS, rollout size, "
+                "PPO.BATCH_SIZE, and the buffer sampler."
+            )
+        return optimizer_steps
 
     def _advance_pickplace_curriculum(self, cur_iter, env_step):
         """Check PickPlace success rate and advance curriculum stage if threshold met."""

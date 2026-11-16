@@ -395,6 +395,36 @@ class TransformerModel(nn.Module):
                 self.hnet_decoder_bias[i].weight.data.zero_()
                 self.hnet_decoder_bias[i].bias.data.zero_()
 
+    def _embedding_dropout(self, embedding, mask=None):
+        if not self.model_args.EMBEDDING_DROPOUT or not self.training:
+            return embedding, 0.
+        if not self.model_args.CONSISTENT_DROPOUT:
+            # Retained for explicit historical reproduction, rejected by PPO.
+            return self.dropout(embedding), 0.
+        if mask is None:
+            mask = (torch.rand_like(embedding) >= self.dropout.p).to(embedding.dtype)
+            mask = mask.permute(1, 0, 2)
+        if mask.shape != (embedding.shape[1], embedding.shape[0], embedding.shape[2]):
+            raise ValueError("Embedding dropout mask has incompatible shape")
+        return embedding * mask.permute(1, 0, 2) / (1.0 - self.dropout.p), mask
+
+    def _film_context(self, context, padding_mask):
+        mode = self.model_args.FILM_CONTEXT_MODE
+        valid = ~padding_mask.bool().T
+        if mode == "avg_nodes_no_object" and cfg.MODEL.ADD_OBJECT_NODE:
+            valid = valid.clone()
+            valid[-1] = False
+        masked = context.masked_fill(~valid.unsqueeze(-1), 0.)
+        if mode == "all_nodes":
+            return masked.permute(1, 0, 2).reshape(context.shape[1], -1)
+        if mode == "object_only" and cfg.MODEL.ADD_OBJECT_NODE:
+            return masked[-1]
+        if mode == "task_only":
+            return context.new_empty((context.shape[1], 0))
+        if mode not in ("avg_nodes", "avg_nodes_no_object", "object_only"):
+            raise ValueError(f"Unknown FILM_CONTEXT_MODE: {mode}")
+        return masked.sum(dim=0) / valid.sum(dim=0).clamp_min(1).unsqueeze(-1)
+
     def forward(self, obs, obs_mask, obs_env, obs_cm_mask, obs_context, morphology_info, return_attention=False, dropout_mask=None, unimal_ids=None):
         # (num_limbs, batch_size, limb_obs_size) -> (num_limbs, batch_size, d_model)
         _, batch_size, limb_obs_size = obs.shape
@@ -415,7 +445,12 @@ class TransformerModel(nn.Module):
         pure_morphology_context = None
         if self.model_args.HYPERNET or self.model_args.USE_HN_TASK:
             pure_morphology_context = self.context_embed_HN(obs_context)
-            pure_morphology_context = self.context_encoder_HN(pure_morphology_context)
+            if self.model_args.HN_CONTEXT_ENCODER == 'transformer':
+                pure_morphology_context = self.context_encoder_HN(
+                    pure_morphology_context, src_key_padding_mask=obs_mask,
+                    morphology_info=morphology_info)
+            else:
+                pure_morphology_context = self.context_encoder_HN(pure_morphology_context)
 
         if self.model_args.FIX_ATTENTION:
             context_embedding_attention = self.context_embed_attention(obs_context)
@@ -464,23 +499,7 @@ class TransformerModel(nn.Module):
         if self.model_args.USE_SWAT_PE:
             obs_embed = self.swat_PE_encoder(obs_embed, morphology_info['traversals'])
 
-        # dropout
-        if self.model_args.EMBEDDING_DROPOUT:
-            if self.model_args.CONSISTENT_DROPOUT:
-                # do dropout in a consistent way. Refer to Appendix in the paper
-                if dropout_mask is None:
-                    obs_embed_after_dropout = self.dropout(obs_embed)
-                    dropout_mask = torch.where(obs_embed_after_dropout == 0., 0., 1.).permute(1, 0, 2)
-                    obs_embed = obs_embed_after_dropout
-                else:
-                    obs_embed = obs_embed * dropout_mask.permute(1, 0, 2) / 0.9
-            else:
-                # do dropout in an inconsistent way, as in MetaMorph
-                obs_embed = self.dropout(obs_embed)
-                dropout_mask = 0.
-        else:
-            # do not do dropout
-            dropout_mask = 0.
+        obs_embed, dropout_mask = self._embedding_dropout(obs_embed, dropout_mask)
 
         if self.use_gnn:
             # GNN encoder: batch-first format (B, N, d_model)
@@ -549,29 +568,7 @@ class TransformerModel(nn.Module):
             decoder_input = torch.cat([decoder_input, task_emb_broadcast], dim=-1)
 
         if self.model_args.USE_HN_TASK:
-            # Get context based on FILM_CONTEXT_MODE
-            film_context_mode = getattr(self.model_args, 'FILM_CONTEXT_MODE', 'avg_nodes')
-            
-            if film_context_mode == "avg_nodes":
-                # Current approach: Average across all nodes
-                film_morphology_context = pure_morphology_context.mean(dim=0)  # [batch_size, context_embed_size]
-            elif film_context_mode == "avg_nodes_no_object":
-                # we rremove the last node (object node) when averaging
-                robot_nodes_context = pure_morphology_context[:-1]  # [seq_len-1, batch_size, context_embed_size]
-                film_morphology_context = robot_nodes_context.mean(dim=0)  # [batch_size, context_embed_size]
-            elif film_context_mode == "all_nodes":
-                # Flatten all node contexts: [seq_len, batch_size, context_embed_size] -> [batch_size, seq_len * context_embed_size]
-                film_morphology_context = pure_morphology_context.permute(1, 0, 2).reshape(batch_size, -1)
-            elif film_context_mode == "object_only":
-                # Use only object node context (last node)
-                if cfg.MODEL.ADD_OBJECT_NODE:
-                    object_node_idx = self.seq_len - 1
-                    film_morphology_context = pure_morphology_context[object_node_idx]  # [batch_size, context_embed_size]
-                else:
-                    # Fallback to avg if no object node
-                    film_morphology_context = pure_morphology_context.mean(dim=0)
-            else:
-                raise ValueError(f"Unknown FILM_CONTEXT_MODE: {film_context_mode}")
+            film_morphology_context = self._film_context(pure_morphology_context, obs_mask)
 
             # Get the task embedding using the passed-in `unimal_ids`
             task_indices = unimal_ids.reshape(-1)
@@ -684,6 +681,16 @@ class ActorCritic(nn.Module):
     def __init__(self, obs_space, action_space):
         super(ActorCritic, self).__init__()
         self.seq_len = cfg.MODEL.MAX_LIMBS
+        self.privileged_critic = cfg.MODEL.PRIVILEGED_CRITIC.ENABLED
+        self.full_information_critic = cfg.MODEL.PRIVILEGED_CRITIC.USE_FULL_INFORMATION
+        if self.privileged_critic:
+            for name in ('proprioceptive', 'context'):
+                if 'critic_' + name not in obs_space.spaces:
+                    raise ValueError(f"Missing critic_{name} observation space")
+                if obs_space['critic_' + name].shape != obs_space[name].shape:
+                    raise ValueError("Actor/critic schema shapes must match")
+            if 'object-state' in cfg.ENV.KEYS_TO_KEEP or cfg.ROBOSUITE.EXTERO_KEYS:
+                raise ValueError("Privileged routing forbids raw object/extero bypass inputs")
         if cfg.MODEL.TYPE in ('transformer', 'gnn'):
             self.v_net = TransformerModel(obs_space, 1)
         else:
@@ -744,12 +751,10 @@ class ActorCritic(nn.Module):
 
     def forward(self, obs, act=None, return_attention=False, dropout_mask_v=None, dropout_mask_mu=None, unimal_ids=None, compute_val=True):
                 
-        if act is not None:
-            batch_size = cfg.PPO.BATCH_SIZE
-        else:
-            batch_size = cfg.PPO.NUM_ENVS
+        batch_size = obs['proprioceptive'].shape[0]
         
-        obs_env = {k: obs[k] for k in cfg.ENV.KEYS_TO_KEEP}
+        obs_env = {k: obs[k] for k in cfg.ENV.KEYS_TO_KEEP
+                   if not k.startswith('critic_')}
         if "obs_padding_cm_mask" in obs:
             obs_cm_mask = obs["obs_padding_cm_mask"]
         else:
@@ -787,9 +792,17 @@ class ActorCritic(nn.Module):
 
         # do not need to compute value function during evaluation to save time
         if compute_val:
+            critic_obs, critic_context, critic_env = obs, obs_context, obs_env
+            if self.privileged_critic and getattr(self, 'full_information_critic', True):
+                critic_obs = obs_dict['critic_proprioceptive']
+                critic_context = obs_dict['critic_context']
+                critic_env = dict(obs_env, proprioceptive=critic_obs, context=critic_context)
+                if cfg.MODEL.TYPE in ('transformer', 'gnn'):
+                    critic_obs = critic_obs.reshape(batch_size, self.seq_len, -1).permute(1, 0, 2)
+                    critic_context = critic_context.reshape(batch_size, self.seq_len, -1).permute(1, 0, 2)
             # Per limb critic values
             limb_vals, v_attention_maps, dropout_mask_v = self.v_net(
-                obs, obs_mask, obs_env, obs_cm_mask, obs_context, morphology_info, 
+                critic_obs, obs_mask, critic_env, obs_cm_mask, critic_context, morphology_info,
                 return_attention=return_attention, dropout_mask=dropout_mask_v, 
                 unimal_ids=unimal_ids, 
             )

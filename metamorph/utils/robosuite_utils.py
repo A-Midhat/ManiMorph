@@ -39,7 +39,7 @@ def count_limbs_and_joints(env):
 
     return limbs, joints
 
-def max_limbs_joints(morphs, env_names, controllers, common_args):
+def max_limbs_joints(morphs, env_names, controllers, common_args, gripper_types=None):
     """
     Instantiate each (morph,env,controller) combo, count limbs/joints,
     and return the maxima over all.
@@ -52,16 +52,24 @@ def max_limbs_joints(morphs, env_names, controllers, common_args):
         ctrl_name = ctrl if isinstance(ctrl, str) else ctrl[0]
         cfg_ctrl = load_controller_config(default_controller=ctrl_name)
         # build environment
+        gripper_args = {}
+        if env_names[i] == 'Wipe':
+            gripper_args['gripper_types'] = 'WipingGripper'
+        elif gripper_types and len(gripper_types) > i and gripper_types[i] is not None:
+            gripper_args['gripper_types'] = gripper_types[i]
         env = robosuite.make(
             env_name=env_names[i],
             robots=robots,
             controller_configs=[cfg_ctrl]*len(robots),
+            **gripper_args,
             **common_args
         )
-        l, j = count_limbs_and_joints(env)
+        try:
+            l, j = count_limbs_and_joints(env)
+        finally:
+            env.close()
         max_limbs = max(max_limbs, l)
         max_joints = max(max_joints, j)
-        env.close()
 
     return max_limbs, max_joints
 

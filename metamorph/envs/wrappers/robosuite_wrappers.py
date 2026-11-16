@@ -18,6 +18,10 @@ from metamorph.utils.task_sampling import ADAPTIVE_STRATEGIES, validate_sampling
 
 from metamorph.config import cfg 
 from metamorph.config import get_list_cfg
+from metamorph.envs.robosuite_goal_tasks import Reach, Push
+from metamorph.envs.object_schema import (
+    STATIC_FIELDS, DYNAMIC_FIELDS, actor_feature_masks, enrich_object_state,
+)
 
 
 
@@ -30,6 +34,7 @@ from metamorph.config import get_list_cfg
 import robosuite
 from robosuite.environments.manipulation.lift import Lift
 from robosuite.environments.manipulation.door import Door 
+from robosuite.environments.manipulation.wipe import Wipe
 from robosuite.environments.manipulation.pick_place import PickPlaceBread, PickPlaceCereal, PickPlaceMilk, PickPlaceCan
 from robosuite.models.objects import BallObject, CylinderObject, BoxObject, DoorObject
 from robosuite.models.tasks import ManipulationTask
@@ -590,6 +595,12 @@ class RobosuiteEnvWrapper(gym.Env):
         """
         super().__init__() 
 
+        if env_name in ("Reach", "Push") and cfg.MODEL.OBSERVATION_SCHEMA != "v2":
+            raise ValueError("Reach and Push require MODEL.OBSERVATION_SCHEMA=v2")
+        if cfg.MODEL.OBSERVATION_SCHEMA == 'v2':
+            # Action maps must belong to this environment, not a class-wide dict.
+            self.metadata = {'render.modes': ['human', 'rgb_array']}
+
         self.env_name = env_name
         self.robot_names = get_list_cfg(robot_names)
         self.controller_names = get_list_cfg(controller_names) 
@@ -628,6 +639,9 @@ class RobosuiteEnvWrapper(gym.Env):
         if gripper_types is not None: 
             # print(f"[DEBUG] Using different gripper {gripper_types} from deault")
             robosuite_init_args["gripper_types"] = gripper_types
+        if self.env_name in ("Reach", "Push"):
+            distance_key = self.env_name.upper() + '_SUCCESS_DISTANCE'
+            robosuite_init_args.setdefault('success_distance', cfg.ROBOSUITE.GOAL_TASKS[distance_key])
 
         # print(f"[RobosuiteEnvWrapper] Initializing robosuite env with args: {robosuite_init_args}")
         try:
@@ -651,6 +665,9 @@ class RobosuiteEnvWrapper(gym.Env):
         gym_obs_spaces = OrderedDict()
 
         for key, spec in obs_spec.items():
+            # RoboSuite can expose hinge/latch observations as Python scalars.
+            if isinstance(spec, (int, float)):
+                spec = np.asarray(spec, dtype=np.float32)
             if hasattr(spec, "shape") and hasattr(spec, "dtype"):
                 shape_ = tuple(spec.shape)
                 dtype_ = np.float32 if spec.dtype == np.float64 else spec.dtype
@@ -738,6 +755,8 @@ class RobosuiteEnvWrapper(gym.Env):
         for key, space in self.observation_space.spaces.items():
             if key in obs_dict:
                 value = obs_dict[key]
+                if np.isscalar(value) and space.shape == (1,):
+                    value = np.asarray([value], dtype=space.dtype)
                 if isinstance(value, np.ndarray):
                     dtype_ = np.float32 if value.dtype == np.float64 else value.dtype
                     curr_shape = tuple(value.shape)
@@ -894,6 +913,27 @@ class RobosuiteEnvWrapper(gym.Env):
 
         return base_reward + bonus
 
+    def _native_terminal_reason(self, native_done, raw_success):
+        """Classify native endings without changing native reward or done logic.
+
+        Wipe completion is absorbing: markers cannot become unwiped. Its native
+        early termination also includes safety failures, which take precedence
+        over completion (including on the horizon). Other tasks do not get an
+        implicit success exemption merely because they returned done.
+        """
+        if not native_done:
+            return None
+        if isinstance(self.env, Wipe) and self.env.early_terminations:
+            if (self.env.check_contact(self.env.robots[0].robot_model)
+                    or self.env.robots[0].check_q_limits()):
+                return "failure"
+            if raw_success:
+                return "success"
+        if (not self.env.ignore_done
+                and self.env.timestep >= self.env.horizon):
+            return "horizon"
+        return "native_termination"
+
     def step(self, action):
         action = np.clip(action, self.action_space.low, self.action_space.high)
         obs, reward, done, info = self.env.step(action)
@@ -959,7 +999,18 @@ class RobosuiteEnvWrapper(gym.Env):
             info["success"] = self.env._check_success()  # returns np.false_ or np.true_
 
         raw_success = bool(info["success"])
-        confirmed_success = self._success_tracker.update(raw_success)
+        native_done = bool(done)
+        native_reason = self._native_terminal_reason(native_done, raw_success)
+        held_success = self._success_tracker.update(raw_success)
+        # Do not extend native Wipe episodes to manufacture a five-step hold.
+        # Keep the measured streak, and disclose the absorbing-state exemption.
+        confirmed_success = (held_success or native_reason == "success")
+        if native_reason in ("failure", "native_termination"):
+            confirmed_success = False
+        confirmation = (
+            "native_completion" if native_reason == "success" else
+            "consecutive" if confirmed_success else "none"
+        )
         self._episode_ever_success = self._episode_ever_success or raw_success
         self._episode_ever_confirmed_success = (
             self._episode_ever_confirmed_success or confirmed_success
@@ -973,6 +1024,9 @@ class RobosuiteEnvWrapper(gym.Env):
         info["raw_success"] = raw_success
         info["confirmed_success"] = bool(confirmed_success)
         info["success_streak"] = self._success_tracker.streak
+        info["success_confirmation"] = confirmation
+        info["native_done"] = native_done
+        info["native_terminal_reason"] = native_reason
 
         termination_enabled = (
             cfg.ROBOSUITE.TERMINATE_ON_SUCCESS
@@ -982,9 +1036,14 @@ class RobosuiteEnvWrapper(gym.Env):
             info["success"] = bool(confirmed_success)
             if confirmed_success:
                 done = True
-                info["terminal_reason"] = "success"
-            elif done:
-                info["terminal_reason"] = "horizon"
+
+        if native_reason in ("failure", "native_termination"):
+            info["success"] = False
+            info["terminal_reason"] = native_reason
+        elif native_reason == "success" or (termination_enabled and confirmed_success):
+            info["terminal_reason"] = "success"
+        elif native_done:
+            info["terminal_reason"] = native_reason
 
         if done:
             #For RecordEpisodeStatistics wrapper
@@ -992,6 +1051,8 @@ class RobosuiteEnvWrapper(gym.Env):
             info["episode"]["success"] = bool(info["success"])
             info["episode"]["raw_success"] = raw_success
             info["episode"]["confirmed_success"] = bool(confirmed_success)
+            info["episode"]["success_confirmation"] = confirmation
+            info["episode"]["native_terminal_reason"] = native_reason
             info["episode"]["ever_success"] = self._episode_ever_success
             info["episode"]["ever_confirmed_success"] = (
                 self._episode_ever_confirmed_success
@@ -1003,7 +1064,7 @@ class RobosuiteEnvWrapper(gym.Env):
                 self._episode_max_success_streak
             )
             info["episode"]["terminal_reason"] = info.get(
-                "terminal_reason", "horizon"
+                "terminal_reason", "native_termination"
             )
 
         return processed_obs, reward, done, info
@@ -1030,6 +1091,7 @@ class RobosuiteEnvWrapper(gym.Env):
         if seed is not None:
             self.seed(seed)
         obs_dict = self.env.reset(**kwargs)
+        self.sim = self.env.sim
         self.metadata_per_robot = self._extract_robot_metadata()
         self.metadata["robots_metadata_list"] = self.metadata_per_robot
 
@@ -1307,7 +1369,9 @@ class RobosuiteNodeCentricObservation(gym.ObservationWrapper):
         
         try:
             self._define_structure_and_masks()
-        except:
+        except Exception:
+            if self.schema_v2:
+                raise
             print("[RobosuiteNodeCentricObservation] Failed to initialize structure and masks")
             self._structure_initialized = False
             
@@ -1333,6 +1397,14 @@ class RobosuiteNodeCentricObservation(gym.ObservationWrapper):
         Define the feature sets for proprioceptive and context observations per node type.
         Maps those types (base, arm, hand (eef), gripper). to list of (feat_key, expected_dim)
         """
+        self.schema_v2 = cfg.MODEL.OBSERVATION_SCHEMA == "v2"
+        if cfg.MODEL.OBSERVATION_SCHEMA not in ("legacy", "v2"):
+            raise ValueError("OBSERVATION_SCHEMA must be legacy or v2")
+        self.privileged_critic = cfg.MODEL.PRIVILEGED_CRITIC.ENABLED
+        if (self.schema_v2 or self.privileged_critic) and not cfg.MODEL.ADD_OBJECT_NODE:
+            raise ValueError("v2 / privileged observations require ADD_OBJECT_NODE=True")
+        if self.privileged_critic and not self.schema_v2:
+            raise ValueError("Privileged critic requires observation schema v2")
         self.proprio_feat_cfg = {
             'base': [
                 ('fixed_encoding', 3),
@@ -1408,6 +1480,17 @@ class RobosuiteNodeCentricObservation(gym.ObservationWrapper):
                 ('object_size', 3),             # Primary object(table) size
             ]
         }
+        if self.schema_v2:
+            self.proprio_feat_cfg['object'] = [
+                ('eef_to_secondary_pos' if name == 'door_to_eef_pos' else name, size)
+                for name, size in self.proprio_feat_cfg['object']
+            ] + DYNAMIC_FIELDS
+            self.context_feat_cfg['object'] += STATIC_FIELDS
+        self.actor_exclusions = actor_feature_masks(
+            self.proprio_feat_cfg, self.context_feat_cfg, cfg.MODEL.PRIVILEGED_CRITIC)
+        if not self.privileged_critic and any(self.actor_exclusions[k][n]
+                for k in self.actor_exclusions for n in self.actor_exclusions[k]):
+            raise ValueError("Privileged field exclusions require ENABLED=True")
 
 
     def _calc_feat_dim(self, feat_cfg):
@@ -1426,6 +1509,9 @@ class RobosuiteNodeCentricObservation(gym.ObservationWrapper):
         obs_spaces = OrderedDict()
         obs_spaces['proprioceptive'] = Box(-inf, inf, (L * self.limb_obs_size,), np.float32)
         obs_spaces['context'] = Box(-inf, inf, (L * self.context_obs_size,), np.float32)
+        if self.privileged_critic:
+            obs_spaces['critic_proprioceptive'] = Box(-inf, inf, (L * self.limb_obs_size,), np.float32)
+            obs_spaces['critic_context'] = Box(-inf, inf, (L * self.context_obs_size,), np.float32)
         obs_spaces['edges'] = Box(-inf, inf, (2 * self.global_max_joints,), np.float32)
         obs_spaces['obs_padding_mask'] = Box(False, True, (L,), dtype=bool)
         policy_node_output_dim = cfg.MODEL.TRANSFORMER.DECODER_OUT_DIM
@@ -1963,7 +2049,7 @@ class RobosuiteNodeCentricObservation(gym.ObservationWrapper):
             parsed['target_pos'] = safe_array_convert(obs_dict.get('rectangle_pos'), 3)
             parsed['target_quat'] = safe_array_convert(obs_dict.get('rectangle_quat'), 4)
             parsed['eef_to_target_pos'] = safe_array_convert(obs_dict.get('gripper_to_rectangle_pos'), 3)
-        elif task_name == 'Door':
+        elif task_name in ('Door', 'DoorScalableHandle'):
             parsed['target_pos'] = safe_array_convert(obs_dict.get('handle_pos'), 3)
             parsed['eef_to_target_pos'] = safe_array_convert(obs_dict.get('handle_to_eef_pos'), 3)
             parsed['hinge_qpos'] = safe_array_convert(obs_dict.get('hinge_qpos'), 1)
@@ -2004,6 +2090,8 @@ class RobosuiteNodeCentricObservation(gym.ObservationWrapper):
         elif task_name == "PickPlace":
             raise NotImplementedError
             
+        if self.schema_v2:
+            parsed = enrich_object_state(self, obs_dict, parsed)
         return parsed
 
     def _extract_feat_per_node(self, obs_dict):
@@ -2260,20 +2348,10 @@ class RobosuiteNodeCentricObservation(gym.ObservationWrapper):
             object_node_idx = self.global_max_limbs - 1
             universal_object_state = self._parse_object_state(obs_dict)
             
-            # Proprioceptive features for object node
-            proprio_features_obj = []
-            for key, _ in self.proprio_feat_cfg['object']:
-                # Only add pose-related features if OBJECT_POSE_IN_CONTEXT is True
-                if key in ['target_pos', 'target_quat', 'eef_to_target_pos', 'eef_to_target_quat']:
-                    if cfg.MODEL.OBJECT_POSE_IN_CONTEXT:
-                        proprio_features_obj.append(universal_object_state[key])
-                    else:
-                        # print("[DEBUG]Warning: OBJECT_POSE_IN_CONTEXT is False. Not adding pose features to object node.")
-                        # Add zeros instead of actual pose data
-                        proprio_features_obj.append(np.zeros_like(universal_object_state[key]))
-                else:
-                    # Non-pose features are always included
-                    proprio_features_obj.append(universal_object_state[key])
+            # Dynamic state remains observable regardless of context conditioning.
+            proprio_features_obj = [
+                universal_object_state[key] for key, _ in self.proprio_feat_cfg['object']
+            ]
             
             # Context features for object node  
             context_features_obj = []
@@ -2310,6 +2388,8 @@ class RobosuiteNodeCentricObservation(gym.ObservationWrapper):
              try:
                  self._define_structure_and_masks()
              except Exception as e:
+                 if self.schema_v2:
+                     raise
                  print(f"[RobosuiteNodeCentricObservation] Error defining structure in observation(): {e}")
                  return {k: np.zeros(s.shape, dtype=s.dtype) for k, s in self.observation_space.spaces.items()}
  
@@ -2325,6 +2405,19 @@ class RobosuiteNodeCentricObservation(gym.ObservationWrapper):
          final_obs = OrderedDict()
          final_obs['proprioceptive'] = node_proprio.flatten()
          final_obs['context'] = node_context.flatten()
+         if self.privileged_critic:
+             final_obs['critic_proprioceptive'] = final_obs['proprioceptive'].copy()
+             final_obs['critic_context'] = final_obs['context'].copy()
+             typed_nodes = [(self.node_start_indices[r] + i, kind)
+                            for r, nodes in enumerate(self.nodes_per_robot_instance)
+                            for i, (_, kind) in enumerate(nodes)]
+             typed_nodes.append((self.global_max_limbs - 1, 'object'))
+             for kind, key, width in [('dynamic', 'proprioceptive', self.limb_obs_size),
+                                      ('context', 'context', self.context_obs_size)]:
+                 values = final_obs[key].reshape(self.global_max_limbs, width)
+                 for index, node_type in typed_nodes:
+                     for section in self.actor_exclusions[kind][node_type]:
+                         values[index, section] = 0.0
          final_obs['edges'] = self.edges_padded_global
          final_obs['obs_padding_mask'] = self.obs_padding_mask_global
          policy_node_output_dim = cfg.MODEL.TRANSFORMER.DECODER_OUT_DIM
@@ -2360,6 +2453,9 @@ class RobosuiteNodeCentricObservation(gym.ObservationWrapper):
          for new episode.
          """
          obs_raw = self.env.reset(**kwargs)
+         self.sim = self.base_env_ref.sim
+         self.model = self.sim.model
+         self._static_object_context = None
          self._structure_initialized = False
  
          return self.observation(obs_raw)

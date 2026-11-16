@@ -7,6 +7,12 @@ test*
 !tests/
 tests/*
 !tests/test_v2_rescue_protocol.py
+!tests/test_robosuite_object_observations.py
+!tests/test_observation_v2.py
+!tests/test_model_information_contract.py
+!tests/test_ppo_training_contract.py
+!tests/test_success_termination.py
+!tests/test_cluster_launch_contract.py
 eval/*
 .venv
 venv

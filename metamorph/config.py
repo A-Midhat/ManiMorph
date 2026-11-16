@@ -47,7 +47,9 @@ _C.LOGGING.PROJECT = "Modumorph-Robosuite"
 # Robosuite Env Options
 # ----------------------------------------------------------------------------#
 
-_C.ROBOSUITE = CN() 
+_C.ROBOSUITE = CN()
+# Optional importable module exposing register(robot_name) for external assets.
+_C.ROBOSUITE.ROBOT_ADAPTER_MODULE = ""
 # Either "SR" or "MR" for now its MR/SR-ST, TODO: add SR-MT
 _C.ROBOSUITE.TASK_TYPE = "SR" 
 
@@ -79,6 +81,9 @@ _C.ROBOSUITE.ENV_ARGS.hard_reset = False
 _C.ROBOSUITE.ENV_ARGS.horizon = 500
 _C.ROBOSUITE.ENV_ARGS.reward_shaping = True
 _C.ROBOSUITE.ENV_ARGS.reward_scale = 1.0
+_C.ROBOSUITE.GOAL_TASKS = CN()
+_C.ROBOSUITE.GOAL_TASKS.REACH_SUCCESS_DISTANCE = 0.03
+_C.ROBOSUITE.GOAL_TASKS.PUSH_SUCCESS_DISTANCE = 0.03
 
 # used for late fusion in transformer (exteroceptive observation)
 _C.ROBOSUITE.EXTERO_KEYS = ["object-state"] 
@@ -481,8 +486,17 @@ _C.MODEL.MAX_JOINTS_PER_ROBOT = 9
 #########################
 # to add extra node called object-node
 _C.MODEL.ADD_OBJECT_NODE = False 
-# to add semi-time-variant pos state of the object in the ctx & HN
+# Include current object target XYZ in context; dynamic pose is always retained.
 _C.MODEL.OBJECT_POSE_IN_CONTEXT = False 
+# Legacy preserves historical layouts; v2 adds measured context and common frames.
+_C.MODEL.OBSERVATION_SCHEMA = "legacy"
+_C.MODEL.PRIVILEGED_CRITIC = CN()
+_C.MODEL.PRIVILEGED_CRITIC.ENABLED = False
+# False supplies the same restricted fields to both networks (matched control).
+_C.MODEL.PRIVILEGED_CRITIC.USE_FULL_INFORMATION = True
+# Qualified names: node_type.feature; these are removed only from actor inputs.
+_C.MODEL.PRIVILEGED_CRITIC.DYNAMIC_FIELDS = []
+_C.MODEL.PRIVILEGED_CRITIC.CONTEXT_FIELDS = []
 # MT
 _C.MODEL.TASK_EMBED_DIM = 0
 # Late fusion: concatenate task embedding to decoder_input (for non-FiLM methods)
@@ -587,7 +601,7 @@ _C.MODEL.TRANSFORMER.EXT_MIX = "none"
 _C.MODEL.TRANSFORMER.POS_EMBEDDING = "learnt"
 
 # dropout setting
-_C.MODEL.TRANSFORMER.EMBEDDING_DROPOUT = True
+_C.MODEL.TRANSFORMER.EMBEDDING_DROPOUT = False
 _C.MODEL.TRANSFORMER.CONSISTENT_DROPOUT = False
 
 # whether to scale the embedding by sqrt(embedding_dim) before feeding into transformer

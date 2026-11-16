@@ -2,6 +2,7 @@ from collections import OrderedDict
 
 import gym
 import numpy as np
+from metamorph.config import cfg
 from gym.spaces import Box
 from gym.spaces import Dict
 
@@ -11,6 +12,12 @@ class SelectKeysWrapper(gym.ObservationWrapper):
 
     def __init__(self, env, keys_to_keep):
         super().__init__(env)
+        if cfg.MODEL.PRIVILEGED_CRITIC.ENABLED:
+            required = {'critic_proprioceptive', 'critic_context'}
+            if not required.issubset(keys_to_keep):
+                raise ValueError("Privileged critic keys must be retained by KEYS_TO_KEEP")
+            if 'object-state' in keys_to_keep or cfg.ROBOSUITE.EXTERO_KEYS:
+                raise ValueError("Privileged routing forbids raw object/extero bypass inputs")
         self.keys_to_keep = keys_to_keep
         inf = np.float32(np.inf)
         observation_space = {

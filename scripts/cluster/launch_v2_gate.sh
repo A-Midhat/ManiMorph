@@ -13,11 +13,13 @@ SMOKE=false
 FILTER_CONTROLLER=""
 FILTER_VARIANT=""
 RUN_ID=""
-WANDB_MODE_REQUEST="${WANDB_MODE_OVERRIDE:-online}"
+WANDB_MODE_REQUEST="${WANDB_MODE_OVERRIDE:-disabled}"
 WANDB_PROJECT_REQUEST="${WANDB_PROJECT_OVERRIDE:-ICRA27-ManiMorph-5R3T}"
 WANDB_ENTITY_REQUEST="${WANDB_ENTITY_OVERRIDE:-alimidhat62-org}"
 GRES="${GRES_OVERRIDE:-}"
 CPUS_PER_TASK="${CPUS_PER_TASK_OVERRIDE:-}"
+MEM_REQUEST="${MEM_OVERRIDE:-}"
+FULL_TIME_LIMIT="${TIME_LIMIT_OVERRIDE:-3-00:00:00}"
 DEPENDENCY=""
 
 usage() {
@@ -86,12 +88,10 @@ if [ -z "$GRES" ]; then
         GRES="gpu:a100:1"
     fi
 fi
-if [ -z "$CPUS_PER_TASK" ]; then
-    if [ "$SMOKE" = true ]; then
-        CPUS_PER_TASK=8
-    else
-        CPUS_PER_TASK=16
-    fi
+source "$REPO_ROOT/scripts/cluster/resource_profile.sh"
+configure_resources
+if [ "$SMOKE" = false ]; then
+    export MANIMORPH_IN_SERIES=${MANIMORPH_IN_SERIES:-8}
 fi
 if ! [[ "$CPUS_PER_TASK" =~ ^[1-9][0-9]*$ ]]; then
     echo "CPUs per task must be a positive integer" >&2
@@ -101,13 +101,10 @@ if [ -n "$DEPENDENCY" ] && ! [[ "$DEPENDENCY" =~ ^afterok:[0-9]+(:[0-9]+)*$ ]]; 
     echo "Dependency must use afterok:<job-id>[:<job-id>...]" >&2
     exit 1
 fi
-if [ "$SMOKE" = false ]; then
-    case "$GRES" in
-        *1g.5gb*|*2g.10gb*|*3g.20gb*|*4g.20gb*)
-            echo "Full runs require at least 32 GB VRAM" >&2
-            exit 1
-            ;;
-    esac
+if [ "$SMOKE" = false ] && [ "$SUBMIT" = true ] &&
+    [ "${MANIMORPH_RESOURCE_VALIDATED:-0}" != 1 ]; then
+    echo "Run a matched full-shape resource gate first; then explicitly set MANIMORPH_RESOURCE_VALIDATED=1." >&2
+    exit 1
 fi
 
 SEED=1409
@@ -199,6 +196,8 @@ echo "Run ID:      $RUN_ID"
 echo "Git:         $GIT_BRANCH @ $GIT_COMMIT"
 echo "Seed:        $SEED"
 echo "GPU / CPUs:  $GRES / $CPUS_PER_TASK"
+echo "System RAM:  $MEM_REQUEST"
+echo "Full time:   $FULL_TIME_LIMIT (requires measured throughput)"
 echo "Smoke:       $SMOKE"
 echo "Submit:      $SUBMIT"
 echo "Dependency:  ${DEPENDENCY:-none}"
@@ -239,10 +238,10 @@ for controller in "${CONTROLLERS[@]}"; do
         printf '\n'
 
         if [ "$SUBMIT" = true ]; then
-            time_limit="4-00:00:00"
+            time_limit="$FULL_TIME_LIMIT"
             smoke_value=0
             if [ "$SMOKE" = true ]; then
-                time_limit="02:00:00"
+                time_limit="00:30:00"
                 smoke_value=1
             fi
             job_name="v2-${variant}-${controller}-s${SEED}"
@@ -253,6 +252,7 @@ for controller in "${CONTROLLERS[@]}"; do
                 --time="$time_limit"
                 --gres="$GRES"
                 --cpus-per-task="$CPUS_PER_TASK"
+                --mem="$MEM_REQUEST"
                 --export="$export_spec"
             )
             if [ -n "$DEPENDENCY" ]; then

@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH --account=def-gberseth
-#SBATCH --time=4-00:00:00
-#SBATCH --cpus-per-task=16
+#SBATCH --time=01:00:00
+#SBATCH --cpus-per-task=12
 #SBATCH --mem=48G
 #SBATCH --gres=gpu:a100:1
 #SBATCH --job-name=manimorph
@@ -20,6 +20,10 @@ if [ ! -d "$REPO_ROOT/.git" ]; then
     exit 1
 fi
 cd "$REPO_ROOT"
+
+# Never silently import an editable install from another checkout.
+export PYTHONPATH="$REPO_ROOT${PYTHONPATH:+:$PYTHONPATH}"
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 
 CONFIG_FILE=${1:-}
 SEED=${2:-}
@@ -159,7 +163,7 @@ cp "$CONFIG_FILE" "$OUT_DIR/source_config.yaml"
 } > "$OUT_DIR/provenance.env"
 git status --short --branch > "$OUT_DIR/git_status.txt"
 
-WANDB_MODE_REQUEST=${WANDB_MODE_OVERRIDE:-online}
+WANDB_MODE_REQUEST=${WANDB_MODE_OVERRIDE:-disabled}
 
 module load StdEnv/2023 python/3.11 gcc opencv mujoco/3.3.0
 if [ "$WANDB_MODE_REQUEST" = "online" ]; then
@@ -202,16 +206,22 @@ EXTRA_OPTS=(
     LOGGING.ENTITY "$WANDB_ENTITY_REQUEST"
     "${CONFIG_OVERRIDES[@]}"
 )
+if [ -n "${MANIMORPH_IN_SERIES:-}" ]; then
+    EXTRA_OPTS+=(VECENV.IN_SERIES "$MANIMORPH_IN_SERIES")
+fi
 case "$WANDB_MODE_REQUEST" in
     disabled)
         EXTRA_OPTS+=(LOGGING.USE_WANDB False)
+        export WANDB_MODE=disabled
         export WANDB_JOB_TYPE="disabled"
         ;;
     offline)
+        EXTRA_OPTS+=(LOGGING.USE_WANDB True)
         export WANDB_MODE=offline
         export WANDB_JOB_TYPE="train"
         ;;
     online)
+        EXTRA_OPTS+=(LOGGING.USE_WANDB True)
         unset WANDB_MODE
         export WANDB_JOB_TYPE="train"
         ;;
@@ -243,17 +253,26 @@ cp "$VENV_DIR/requirements.freeze.txt" "$OUT_DIR/requirements.freeze.txt"
     echo "slurm_cpus_per_task=${SLURM_CPUS_PER_TASK:-unknown}"
     echo "slurm_job_gpus=${SLURM_JOB_GPUS:-unknown}"
     echo "cuda_visible_devices=${CUDA_VISIBLE_DEVICES:-unknown}"
+    echo "slurm_mem_per_node=${SLURM_MEM_PER_NODE:-unknown}"
+    echo "in_series_override=${MANIMORPH_IN_SERIES:-config}"
     nvidia-smi -L
     nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader
 } | tee "$OUT_DIR/gpu.txt"
+
+python -c 'import metamorph; from pathlib import Path; print("Imported source:", Path(metamorph.__file__).resolve())'
 
 echo "Run: $RUN_ID | method=$METHOD controller=$CONTROLLER seed=$SEED"
 echo "Git: $CURRENT_BRANCH @ $CURRENT_COMMIT"
 echo "Output: $OUT_DIR"
 echo "W&B: $WANDB_ENTITY_REQUEST/$WANDB_PROJECT_REQUEST ($WANDB_MODE_REQUEST)"
 
-python -u tools/train_ppo.py \
+GATE_ARGS=()
+if [ -n "${MANIMORPH_RESOURCE_GATE_ITERS:-}" ]; then
+    GATE_ARGS=(--resource-gate-iters "$MANIMORPH_RESOURCE_GATE_ITERS")
+fi
+/usr/bin/time -v -o "$OUT_DIR/process_resources.txt" python -u tools/train_ppo.py \
     --cfg "$CONFIG_FILE" \
+    "${GATE_ARGS[@]}" \
     RNG_SEED "$SEED" \
     OUT_DIR "$OUT_DIR" \
     DEVICE cuda:0 \

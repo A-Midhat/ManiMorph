@@ -14,12 +14,14 @@ FILTER_SEED=""
 FILTER_CONTROLLER=""
 GRES="${GRES_OVERRIDE:-}"
 CPUS_PER_TASK="${CPUS_PER_TASK_OVERRIDE:-}"
-WANDB_MODE_REQUEST="${WANDB_MODE_OVERRIDE:-online}"
+WANDB_MODE_REQUEST="${WANDB_MODE_OVERRIDE:-disabled}"
 WANDB_PROJECT_REQUEST="${WANDB_PROJECT_OVERRIDE:-ICRA27-ManiMorph-5R3T}"
 WANDB_ENTITY_REQUEST="${WANDB_ENTITY_OVERRIDE:-alimidhat62-org}"
 RUN_ID="${RUN_ID_OVERRIDE:-}"
 NICE_STEP="${NICE_STEP_OVERRIDE:-1000}"
-SMOKE_TIME_LIMIT="${SMOKE_TIME_LIMIT_OVERRIDE:-02:00:00}"
+SMOKE_TIME_LIMIT="${SMOKE_TIME_LIMIT_OVERRIDE:-00:30:00}"
+FULL_TIME_LIMIT="${TIME_LIMIT_OVERRIDE:-3-00:00:00}"
+MEM_REQUEST="${MEM_OVERRIDE:-}"
 START_SPACING_MINUTES="${START_SPACING_MINUTES_OVERRIDE:-1}"
 AFTEROK_JOB_IDS="${AFTEROK_JOB_IDS_OVERRIDE:-}"
 
@@ -162,12 +164,10 @@ if [ -z "$GRES" ]; then
         GRES="gpu:a100:1"
     fi
 fi
-if [ -z "$CPUS_PER_TASK" ]; then
-    if [ "$SMOKE" = true ]; then
-        CPUS_PER_TASK=8
-    else
-        CPUS_PER_TASK=16
-    fi
+source "$REPO_ROOT/scripts/cluster/resource_profile.sh"
+configure_resources
+if [ "$SMOKE" = false ]; then
+    export MANIMORPH_IN_SERIES=${MANIMORPH_IN_SERIES:-8}
 fi
 
 SEEDS=(1409 2008 3296 4177 5281 7331)
@@ -246,17 +246,10 @@ if ! [[ "$CPUS_PER_TASK" =~ ^[1-9][0-9]*$ ]]; then
     echo "CPUs per task must be a positive integer" >&2
     exit 1
 fi
-if [ "$SMOKE" = false ] && [ "$CPUS_PER_TASK" -lt 16 ]; then
-    echo "Full runs require at least 16 CPUs for 32 envs with IN_SERIES=2" >&2
+if [ "$SMOKE" = false ] && [ "$DRY_RUN" = false ] &&
+    [ "${MANIMORPH_RESOURCE_VALIDATED:-0}" != 1 ]; then
+    echo "Run a matched full-shape resource gate first; then explicitly set MANIMORPH_RESOURCE_VALIDATED=1." >&2
     exit 1
-fi
-if [ "$SMOKE" = false ]; then
-    case "$GRES" in
-        *1g.5gb*|*2g.10gb*|*3g.20gb*|*4g.20gb*)
-            echo "Full runs require at least 32 GB VRAM; refusing MIG resource: $GRES" >&2
-            exit 1
-            ;;
-    esac
 fi
 
 GIT_COMMIT=$(git rev-parse HEAD)
@@ -359,6 +352,8 @@ echo "Controller:     ${FILTER_CONTROLLER:-osc then jnt}"
 echo "W&B:            $WANDB_ENTITY_REQUEST/$WANDB_PROJECT_REQUEST ($WANDB_MODE_REQUEST)"
 echo "GPU request:    $GRES"
 echo "CPU request:    $CPUS_PER_TASK"
+echo "System RAM:     $MEM_REQUEST"
+echo "Full time:      $FULL_TIME_LIMIT (requires measured throughput)"
 echo "Start spacing:  $START_SPACING_MINUTES minute(s)"
 echo "After-ok gate:  ${GLOBAL_DEPENDENCY:-none}"
 echo "Smoke:          $SMOKE"
@@ -416,7 +411,7 @@ for seed in "${SEEDS[@]}"; do
             fi
             config="${CONFIG_DIR}/${method}${suffix}.yaml"
             job_name="icra27-${DISPLAY_NAMES[$method]}-${controller_label}-s${seed}"
-            time_limit="4-00:00:00"
+            time_limit="$FULL_TIME_LIMIT"
             smoke_value=0
             if [ "$SMOKE" = true ]; then
                 time_limit="$SMOKE_TIME_LIMIT"
@@ -451,6 +446,7 @@ for seed in "${SEEDS[@]}"; do
                 --time="$time_limit" \
                 --gres="$GRES" \
                 --cpus-per-task="$CPUS_PER_TASK" \
+                --mem="$MEM_REQUEST" \
                 --nice="$nice_value" \
                 "${dependency_args[@]}" \
                 --export=ALL,MANIMORPH_REPO_ROOT="$REPO_ROOT",MANIMORPH_GRES="$GRES",MANIMORPH_CPUS_PER_TASK="$CPUS_PER_TASK",MANIMORPH_START_DEPENDENCY="$start_dependency",WANDB_MODE_OVERRIDE="$WANDB_MODE_REQUEST",WANDB_PROJECT_OVERRIDE="$WANDB_PROJECT_REQUEST",WANDB_ENTITY_OVERRIDE="$WANDB_ENTITY_REQUEST",MANIMORPH_CAMPAIGN="$RUN_ID",MANIMORPH_METHOD="$method",MANIMORPH_CONTROLLER="$controller",MANIMORPH_SMOKE="$smoke_value",EXPECTED_GIT_COMMIT="$GIT_COMMIT",EXPECTED_GIT_BRANCH="$GIT_BRANCH" \
