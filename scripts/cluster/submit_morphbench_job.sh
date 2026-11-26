@@ -72,6 +72,8 @@ source "$VENV_DIR/bin/activate"
 cp "$VENV_DIR/requirements.freeze.txt" "$OUT_DIR/"
 
 export MUJOCO_GL=osmesa
+# One BLAS/OpenMP thread per env worker; 32 workers already fill the CPUs.
+export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 export PYTHONUNBUFFERED=1
 export WANDB_DIR="$OUT_DIR/wandb"
 export WANDB_CONSOLE=off
