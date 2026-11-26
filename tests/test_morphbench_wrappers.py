@@ -48,3 +48,21 @@ def test_node_graph_is_a_kinematic_chain(morph, num_joints):
     edges = obs["edges"].reshape(-1, 2)[: num_nodes - 1].astype(int)
     assert edges.tolist() == [[child, child - 1] for child in range(1, num_nodes)]
     assert int((~obs["act_padding_mask"]).sum()) == num_joints
+
+
+def test_reachable_targets_match_morphbench_constructor():
+    import contextlib
+
+    from metamorph.envs.wrappers import morphbench_wrappers as mw
+
+    lynx_cfg = mw.build_lynx_config("MorphBenchReach", "morph_001")
+    lynx_cfg.TrainConfig.target_pos_sampling_method = mw.KINEMATIC
+    np.random.seed(0)
+    with contextlib.chdir(mw.morphbench_root()):
+        reference = mw._import_lynx_env_class("MorphBenchReach")(lynx_cfg)
+    np.random.seed(0)
+    mw._LYNX_ENV_CACHE.pop(("MorphBenchReach", "morph_001"), None)
+    adapted = mw.get_lynx_env("MorphBenchReach", "morph_001")
+    np.testing.assert_array_equal(
+        reference.kinematic_reachable_points, adapted.kinematic_reachable_points
+    )

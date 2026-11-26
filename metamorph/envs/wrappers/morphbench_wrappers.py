@@ -25,6 +25,7 @@ MORPHBENCH_PREFIX = "MorphBench"
 BASE_BODY = "lynx_base"
 EEF_BODY = "ee_cylinder"
 CONTROLLER_NAME = "JOINT_VELOCITY"
+KINEMATIC = "kinematic_sampling"
 
 TASKS = {
     "MorphBenchReach": {
@@ -99,13 +100,39 @@ def build_lynx_config(task: str, morph: str):
     lynx_cfg.TrainConfig.render_mode = None
     lynx_cfg.TrainConfig.real_time_speed = False
     lynx_cfg.TrainConfig.vis_target_sphere = False
-    lynx_cfg.TrainConfig.target_pos_sampling_method = cfg.MORPHBENCH.TARGET_SAMPLING
+    # Kinematic targets are sampled after construction (see _sample_reachable_targets).
+    lynx_cfg.TrainConfig.target_pos_sampling_method = (
+        "fixed"
+        if cfg.MORPHBENCH.TARGET_SAMPLING == KINEMATIC
+        else cfg.MORPHBENCH.TARGET_SAMPLING
+    )
     lynx_cfg.DomainRand.enable = False
     # The task config lists limits for all six canonical joints; MorphBench's
     # reset indexes them by active-joint order, so keep the first num_joints.
     num_joints = int(lynx_cfg.MorphConfig.robot_description_dict.num_joints)
     lynx_cfg.RLConfig.JOINT_LIMITS = list(lynx_cfg.RLConfig.JOINT_LIMITS)[:num_joints]
     return lynx_cfg
+
+
+def _sample_reachable_targets(lynx_env, lynx_cfg) -> None:
+    """Run MorphBench's reachable-target sampler on plain joint limits.
+
+    Equivalent to constructing the env with kinematic sampling, without iterating
+    OmegaConf lists inside the sampler's 10k-sample loop.
+    """
+    from lynx.rl.reach.utils import sample_kinematic_reachable_points
+    from omegaconf import OmegaConf  # MorphBench-only dependency
+
+    model, data, ee_site_id = lynx_env.robot.get_info()
+    lynx_env.kinematic_reachable_points = sample_kinematic_reachable_points(
+        model,
+        data,
+        ee_site_id,
+        OmegaConf.to_container(lynx_cfg.RLConfig.JOINT_LIMITS),
+        lynx_cfg.TrainConfig.kinematic_sampling_points,
+        body_pos=lynx_env.body_pos,
+    )
+    lynx_env.target_pos_sampling_method = KINEMATIC
 
 
 def get_lynx_env(task: str, morph: str):
@@ -119,6 +146,8 @@ def get_lynx_env(task: str, morph: str):
         # The sim robot assumes six motors and warns on every read of a shorter arm.
         robot = lynx_env.robot
         robot._motor_ids = robot._motor_ids[: lynx_env.num_joints]
+        if cfg.MORPHBENCH.TARGET_SAMPLING == KINEMATIC:
+            _sample_reachable_targets(lynx_env, lynx_cfg)
         _LYNX_ENV_CACHE[key] = lynx_env
     return _LYNX_ENV_CACHE[key]
 

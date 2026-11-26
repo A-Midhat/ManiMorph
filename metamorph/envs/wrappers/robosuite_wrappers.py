@@ -2115,9 +2115,8 @@ class RobosuiteNodeCentricObservation(gym.ObservationWrapper):
                      elif key in ['geom_type', 'geom_size']:
                          # Check if mujoco_body_id is valid before accessing geom_bodyid
                          if mujoco_body_id != -1:
-                            geom_ids = [g_id for g_id, b_id in enumerate(self.model.geom_bodyid) if b_id == mujoco_body_id]
-                            if geom_ids:
-                                g_id = geom_ids[0] # Take first geom associated with the body
+                            g_id = self._first_geom_of_body(mujoco_body_id)
+                            if g_id is not None:
                                 if key == 'geom_type': feature = np.array([self.model.geom_type[g_id]], dtype=np.float32)
                                 elif key == 'geom_size': 
                                     feature = self.model.geom_size[g_id].astype(np.float32) # Shape (3,)
@@ -2232,6 +2231,14 @@ class RobosuiteNodeCentricObservation(gym.ObservationWrapper):
             
         return self.node_proprio_global, self.node_context_global
  
+    def _first_geom_of_body(self, body_id):
+        """Lowest-index geom attached to a body, or None; cached since the model is static."""
+        cache = self.__dict__.setdefault("_first_geom_cache", {})
+        if body_id not in cache:
+            geom_ids = np.flatnonzero(np.asarray(self.model.geom_bodyid) == body_id)
+            cache[body_id] = int(geom_ids[0]) if geom_ids.size else None
+        return cache[body_id]
+
     def _pad_and_assign(self, node_idx, feature_list, target_array, max_dim):
         """Helper to concatenate, pad/truncate, and assign a feature vector."""
         if not feature_list: return
