@@ -1214,6 +1214,8 @@ class RobosuiteNodeCentricObservation(gym.ObservationWrapper):
         self.sim = self.base_env_ref.sim 
        
         self.model = self.sim.model 
+        bodies, first_geoms = np.unique(np.asarray(self.model.geom_bodyid), return_index=True)
+        self._first_geom_by_body = dict(zip(bodies.tolist(), first_geoms.tolist()))
 
         self.global_max_limbs = cfg.MODEL.MAX_LIMBS 
         self.global_max_joints = cfg.MODEL.MAX_JOINTS 
@@ -1512,6 +1514,11 @@ class RobosuiteNodeCentricObservation(gym.ObservationWrapper):
                     child_mujoco_id = self.model.body_name2id(child_body_name)
                     parent_mujoco_id = self.model.body_parentid[child_mujoco_id] 
                     parent_body_name = self.model.body_id2name(parent_mujoco_id) 
+                    # Skip intermediate bodies that are not nodes (e.g. Lynx joint mounts).
+                    while (parent_body_name not in current_robot_body_name_to_local_node_idx
+                           and parent_mujoco_id != 0):
+                        parent_mujoco_id = self.model.body_parentid[parent_mujoco_id]
+                        parent_body_name = self.model.body_id2name(parent_mujoco_id)
 
                     if parent_body_name == 'world': # If MuJoCo parent is the world body
                         parent_local_idx = 0 # Base node (local index 0) is the conceptual parent
@@ -1930,6 +1937,11 @@ class RobosuiteNodeCentricObservation(gym.ObservationWrapper):
             
         elif task_name == "PickPlace":
             raise NotImplementedError
+
+        else:
+            # Envs that already emit canonical target keys (e.g. MorphBench).
+            parsed['target_pos'] = safe_array_convert(obs_dict.get('target_pos'), 3)
+            parsed['eef_to_target_pos'] = safe_array_convert(obs_dict.get('eef_to_target_pos'), 3)
             
         return parsed
 
@@ -2105,9 +2117,8 @@ class RobosuiteNodeCentricObservation(gym.ObservationWrapper):
                      elif key in ['geom_type', 'geom_size']:
                          # Check if mujoco_body_id is valid before accessing geom_bodyid
                          if mujoco_body_id != -1:
-                            geom_ids = [g_id for g_id, b_id in enumerate(self.model.geom_bodyid) if b_id == mujoco_body_id]
-                            if geom_ids:
-                                g_id = geom_ids[0] # Take first geom associated with the body
+                            g_id = self._first_geom_of_body(mujoco_body_id)
+                            if g_id is not None:
                                 if key == 'geom_type': feature = np.array([self.model.geom_type[g_id]], dtype=np.float32)
                                 elif key == 'geom_size': 
                                     feature = self.model.geom_size[g_id].astype(np.float32) # Shape (3,)
@@ -2222,6 +2233,10 @@ class RobosuiteNodeCentricObservation(gym.ObservationWrapper):
             
         return self.node_proprio_global, self.node_context_global
  
+    def _first_geom_of_body(self, body_id):
+        """Lowest-index geom attached to a body, or None."""
+        return self._first_geom_by_body.get(int(body_id))
+
     def _pad_and_assign(self, node_idx, feature_list, target_array, max_dim):
         """Helper to concatenate, pad/truncate, and assign a feature vector."""
         if not feature_list: return
