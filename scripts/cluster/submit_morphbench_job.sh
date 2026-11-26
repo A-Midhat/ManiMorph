@@ -94,6 +94,10 @@ if [ "${MANIMORPH_SMOKE:-0}" = "1" ]; then
 else
     EVAL_EPISODES=${MANIMORPH_EVAL_EPISODES:-50}
 fi
+# Optional extra "KEY VALUE" config overrides, e.g. for a timing run.
+read -r -a TRAIN_OPTS <<< "${MANIMORPH_TRAIN_OPTS:-}"
+EXTRA_OPTS+=("${TRAIN_OPTS[@]}")
+echo "train_opts=${MANIMORPH_TRAIN_OPTS:-}" >> "$OUT_DIR/provenance.env"
 DEVICE=cpu
 if nvidia-smi -L > "$OUT_DIR/gpu.txt" 2>&1; then DEVICE=cuda:0; fi
 

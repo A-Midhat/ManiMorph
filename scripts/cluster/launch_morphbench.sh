@@ -38,6 +38,8 @@ Usage: bash scripts/cluster/launch_morphbench.sh --gres G --cpus N --mem M --tim
   --wandb-mode MODE   offline (default) or disabled
   --smoke             Tiny training budget, first seed only
   --dry-run           Print the jobs without submitting
+
+Set MANIMORPH_TRAIN_OPTS="KEY VALUE ..." to pass extra config overrides to every job.
 EOF
 }
 
@@ -105,7 +107,7 @@ for method in "${METHODS[@]}"; do
         [ "$SMOKE" = true ] && [ -z "$FILTER_SEED" ] && [ "$seed" != "${SEEDS[0]}" ] && continue
         config="configs/morphbench/${method}_reach.yaml"
         cmd=(sbatch --parsable "${SBATCH_RESOURCES[@]}" --job-name "mb-${method}-s${seed}"
-             --export "ALL,MANIMORPH_REPO_ROOT=$REPO_ROOT,EXPECTED_GIT_COMMIT=$COMMIT,MANIMORPH_SMOKE=$([ "$SMOKE" = true ] && echo 1 || echo 0),WANDB_MODE_REQUEST=$WANDB_MODE_REQUEST"
+             --export "ALL,MANIMORPH_REPO_ROOT=$REPO_ROOT,EXPECTED_GIT_COMMIT=$COMMIT,MANIMORPH_SMOKE=$([ "$SMOKE" = true ] && echo 1 || echo 0),WANDB_MODE_REQUEST=$WANDB_MODE_REQUEST,MANIMORPH_TRAIN_OPTS=${MANIMORPH_TRAIN_OPTS:-}"
              scripts/cluster/submit_morphbench_job.sh "$config" "$seed" "$RUN_ID")
         if [ "$DRY_RUN" = true ]; then
             echo "${cmd[*]}"
