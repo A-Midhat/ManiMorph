@@ -19,12 +19,17 @@ from metamorph.utils import robosuite_utils as ru
 from metamorph.utils import file as fu
 from metamorph.utils import sample as su
 from metamorph.utils import sweep as swu
+from metamorph.envs.wrappers.morphbench_wrappers import is_morphbench_task
 
 
 def set_cfg_options():
     calculate_max_iters()
     maybe_infer_morphs()
-    if cfg.ENV_NAME == "Robosuite-v0":
+    if cfg.ENV_NAME == "Robosuite-v0" and all(map(is_morphbench_task, cfg.ROBOSUITE.ENV_NAMES)):
+        # Node-centric MorphBench obs are padded to the configured MAX_LIMBS/MAX_JOINTS.
+        if cfg.MODEL.TYPE == "mlp":
+            raise ValueError("MorphBench tasks support node-centric models only")
+    elif cfg.ENV_NAME == "Robosuite-v0":
         calculate_max_limbs_joints_robosuite() 
     else:
         # modular/unimal  

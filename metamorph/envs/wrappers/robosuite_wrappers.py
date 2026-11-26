@@ -1512,6 +1512,12 @@ class RobosuiteNodeCentricObservation(gym.ObservationWrapper):
                     child_mujoco_id = self.model.body_name2id(child_body_name)
                     parent_mujoco_id = self.model.body_parentid[child_mujoco_id] 
                     parent_body_name = self.model.body_id2name(parent_mujoco_id) 
+                    if getattr(self.base_env_ref, "resolve_ancestor_nodes", False):
+                        # Skip intermediate bodies that are not nodes (e.g. Lynx joint mounts).
+                        while (parent_body_name not in current_robot_body_name_to_local_node_idx
+                               and parent_mujoco_id != 0):
+                            parent_mujoco_id = self.model.body_parentid[parent_mujoco_id]
+                            parent_body_name = self.model.body_id2name(parent_mujoco_id)
 
                     if parent_body_name == 'world': # If MuJoCo parent is the world body
                         parent_local_idx = 0 # Base node (local index 0) is the conceptual parent
@@ -1930,6 +1936,10 @@ class RobosuiteNodeCentricObservation(gym.ObservationWrapper):
             
         elif task_name == "PickPlace":
             raise NotImplementedError
+
+        elif task_name.startswith("MorphBench"):
+            parsed['target_pos'] = safe_array_convert(obs_dict.get('target_pos'), 3)
+            parsed['eef_to_target_pos'] = safe_array_convert(obs_dict.get('eef_to_target_pos'), 3)
             
         return parsed
 

@@ -19,6 +19,7 @@ from metamorph.envs.wrappers.robosuite_wrappers import RobosuiteNodeCentricObser
 from metamorph.envs.wrappers.robosuite_wrappers import RobosuiteNodeCentricAction
 from metamorph.envs.wrappers.robosuite_wrappers import RobosuiteSampleWrapper
 from metamorph.envs.wrappers.select_keys import SelectKeysWrapper
+from metamorph.envs.wrappers.morphbench_wrappers import MorphBenchEnvWrapper, is_morphbench_task
 # from modular.wrappers import ModularObservationPadding, ModularActionPadding
 # TODO: move it to task.py for better SoC approach
 def _build_inner_robosuite_stack(config_dict):
@@ -31,15 +32,20 @@ def _build_inner_robosuite_stack(config_dict):
     Returns:
         gym.Env: The top wrapper of the built stack (e.g., SelectKeysWrapper).
     """
-    # Pass all necessary arguments from the config_dict
-    base_env = RobosuiteEnvWrapper(
-        env_name=config_dict['env_name'],
-        robot_names=config_dict['robot_names'],
-        controller_names=config_dict['controller_names'],
-        horizon=config_dict.get('horizon', cfg.ROBOSUITE.ENV_ARGS.get('horizon', 500)), 
-        gripper_types=config_dict["gripper_types"], 
-        robosuite_args=config_dict.get('robosuite_args', dict(cfg.ROBOSUITE.ENV_ARGS))
-    )
+    if is_morphbench_task(config_dict['env_name']):
+        base_env = MorphBenchEnvWrapper(
+            env_name=config_dict['env_name'],
+            robot_names=config_dict['robot_names'],
+        )
+    else:
+        base_env = RobosuiteEnvWrapper(
+            env_name=config_dict['env_name'],
+            robot_names=config_dict['robot_names'],
+            controller_names=config_dict['controller_names'],
+            horizon=config_dict.get('horizon', cfg.ROBOSUITE.ENV_ARGS.get('horizon', 500)), 
+            gripper_types=config_dict["gripper_types"], 
+            robosuite_args=config_dict.get('robosuite_args', dict(cfg.ROBOSUITE.ENV_ARGS))
+        )
     
     if cfg.MODEL.TYPE == "mlp":
         wrapped_env = RobosuiteMLPFlattener(base_env)
