@@ -115,7 +115,11 @@ def get_lynx_env(task: str, morph: str):
         lynx_cfg = build_lynx_config(task, morph)
         # MorphBench resolves its mesh assets relative to the repository root.
         with contextlib.chdir(morphbench_root()):
-            _LYNX_ENV_CACHE[key] = env_cls(lynx_cfg)
+            lynx_env = env_cls(lynx_cfg)
+        # The sim robot assumes six motors and warns on every read of a shorter arm.
+        robot = lynx_env.robot
+        robot._motor_ids = robot._motor_ids[: lynx_env.num_joints]
+        _LYNX_ENV_CACHE[key] = lynx_env
     return _LYNX_ENV_CACHE[key]
 
 
