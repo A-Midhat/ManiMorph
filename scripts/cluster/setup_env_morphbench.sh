@@ -22,7 +22,6 @@ bash scripts/cluster/setup_env.sh
 module load StdEnv/2023 python/3.11 gcc opencv mujoco/3.3.0
 source "$MANIMORPH_VENV/bin/activate"
 python -m pip install --no-index --find-links "$WHEELHOUSE" -r requirements-morphbench.txt
-python -m pip check
 # H100 nodes need sm_90 kernels; 2.3.0 is the lowest wheelhouse torch that has them.
 case "${CC_CLUSTER:-}" in
     rorqual|fir|nibi) TORCH_VERSION=2.3.0 ;;
@@ -31,6 +30,12 @@ esac
 # --no-deps: the metamorph package pins torch 2.2.0, which is the point of the swap.
 python -m pip install --no-index --no-deps --find-links "$WHEELHOUSE" "torch==$TORCH_VERSION"
 export TORCH_VERSION
+# The only accepted conflict is metamorph's torch pin, which the H100 swap overrides.
+CONFLICTS=$(python -m pip check | grep -v "^metamorph .* has requirement torch==" || true)
+if [ -n "$CONFLICTS" ] && [ "$CONFLICTS" != "No broken requirements found." ]; then
+    echo "$CONFLICTS" >&2
+    exit 1
+fi
 
 python - <<'PY'
 import os
