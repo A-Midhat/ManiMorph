@@ -1,0 +1,138 @@
+"""Evaluate a trained policy on each MorphBench training and held-out morphology.
+
+Usage: python tools/morphbench_eval.py --run_dir <OUT_DIR> --out <metrics.csv>
+"""
+
+import argparse
+import csv
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from metamorph.algos.ppo.envs import make_vec_envs, set_ob_rms
+from metamorph.algos.ppo.model import Agent
+from metamorph.config import cfg
+
+FIELDS = [
+    "morph",
+    "split",
+    "episodes",
+    "success_rate",
+    "mean_final_distance_m",
+    "mean_return",
+]
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--run_dir",
+        required=True,
+        type=Path,
+        help="Training OUT_DIR holding config.yaml",
+    )
+    parser.add_argument(
+        "--checkpoint", default="Robosuite-v0.pt", help="Checkpoint filename in run_dir"
+    )
+    parser.add_argument(
+        "--episodes", default=50, type=int, help="Episodes per morphology"
+    )
+    parser.add_argument(
+        "--num_envs", default=8, type=int, help="Parallel env workers per morphology"
+    )
+    parser.add_argument("--seed", default=0, type=int, help="Evaluation seed")
+    parser.add_argument(
+        "--stochastic",
+        action="store_true",
+        help="Sample actions instead of using the mean",
+    )
+    parser.add_argument(
+        "--out", required=True, type=Path, help="CSV file for per-morphology metrics"
+    )
+    return parser.parse_args()
+
+
+def load_agent(run_dir: Path, checkpoint: str, device: str):
+    actor_critic, ob_rms = torch.load(run_dir / checkpoint, map_location=device)
+    actor_critic.eval()
+    return Agent(actor_critic), ob_rms
+
+
+@torch.no_grad()
+def evaluate_morph(
+    agent, ob_rms, task: str, morph: str, args: argparse.Namespace
+) -> dict:
+    cfg.ROBOSUITE.TRAINING_MORPHOLOGIES = [morph]
+    cfg.ROBOSUITE.ENV_NAMES = [task]
+    cfg.ROBOSUITE.CONTROLLERS = cfg.ROBOSUITE.CONTROLLERS[:1]
+    envs = make_vec_envs(
+        training=False, norm_rew=False, num_env=args.num_envs, seed=args.seed
+    )
+    if ob_rms is not None:
+        set_ob_rms(envs, ob_rms)
+    # Single-task runs map every env to task embedding 0.
+    task_ids = torch.zeros(args.num_envs, dtype=torch.long, device=cfg.DEVICE)
+
+    successes, distances, returns = [], [], []
+    episode_return = np.zeros(args.num_envs)
+    obs = envs.reset()
+    while len(successes) < args.episodes:
+        _, act, _, _, _ = agent.act(obs, unimal_ids=task_ids, compute_val=False)
+        obs, reward, done, infos = envs.step(act)
+        episode_return += reward.cpu().numpy().reshape(-1)
+        for i in np.flatnonzero(done):
+            successes.append(float(infos[i]["success"]))
+            distances.append(infos[i]["distance_to_target"])
+            returns.append(episode_return[i])
+            episode_return[i] = 0.0
+    envs.close()
+
+    n = args.episodes
+    return {
+        "episodes": n,
+        "success_rate": float(np.mean(successes[:n])),
+        "mean_final_distance_m": float(np.mean(distances[:n])),
+        "mean_return": float(np.mean(returns[:n])),
+    }
+
+
+def main() -> None:
+    args = parse_args()
+    cfg.merge_from_file(str(args.run_dir / "config.yaml"))
+    cfg.DEVICE = "cuda:0" if torch.cuda.is_available() else "cpu"
+    cfg.DETERMINISTIC = not args.stochastic
+    cfg.VECENV.TYPE = "SubprocVecEnv" if args.num_envs > 1 else "DummyVecEnv"
+    # The model reads its rollout batch size from PPO.NUM_ENVS.
+    cfg.PPO.NUM_ENVS = args.num_envs
+    torch.manual_seed(args.seed)
+    np.random.seed(args.seed)
+
+    train_morphs = list(cfg.ROBOSUITE.TRAINING_MORPHOLOGIES)
+    tasks = sorted(set(cfg.ROBOSUITE.ENV_NAMES))
+    if len(tasks) != 1:
+        raise ValueError(f"Expected a single-task run, found tasks {tasks}")
+    splits = [(m, "train") for m in train_morphs]
+    splits += [(m, "heldout") for m in cfg.MORPHBENCH.HELDOUT_MORPHOLOGIES]
+
+    agent, ob_rms = load_agent(args.run_dir, args.checkpoint, cfg.DEVICE)
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    with args.out.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=FIELDS)
+        writer.writeheader()
+        for morph, split in splits:
+            row = {
+                "morph": morph,
+                "split": split,
+                **evaluate_morph(agent, ob_rms, tasks[0], morph, args),
+            }
+            writer.writerow(row)
+            f.flush()
+            print(
+                f"{split:8s} {morph:14s} success {row['success_rate']:.2f} "
+                f"final dist {row['mean_final_distance_m']:.3f} m"
+            )
+
+
+if __name__ == "__main__":
+    main()
