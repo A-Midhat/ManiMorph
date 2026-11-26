@@ -1,0 +1,41 @@
+#!/bin/bash
+
+# Build the ManiMorph cluster environment plus the MorphBench task dependencies
+# in a separate venv, leaving the robosuite-only environment untouched.
+
+set -euo pipefail
+
+REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+cd "$REPO_ROOT"
+
+: "${SCRATCH:?SCRATCH must be set by the cluster environment}"
+export MANIMORPH_VENV="${MANIMORPH_VENV:-$SCRATCH/venvs/manimorph-morphbench-py311}"
+WHEELHOUSE="${MANIMORPH_WHEELHOUSE:-$SCRATCH/wheelhouse}"
+
+if [ -f "$MANIMORPH_VENV/.morphbench-ready" ]; then
+    echo "Environment already verified: $MANIMORPH_VENV"
+    exit 0
+fi
+
+bash scripts/cluster/setup_env.sh
+
+module load StdEnv/2023 python/3.11 gcc opencv mujoco/3.3.0
+source "$MANIMORPH_VENV/bin/activate"
+python -m pip install --no-index --find-links "$WHEELHOUSE" -r requirements-morphbench.txt
+python -m pip check
+
+python - <<'PY'
+from importlib.metadata import version
+
+for line in open("requirements-morphbench.txt"):
+    line = line.split("#")[0].strip()
+    if line:
+        name, expected = line.split("==")
+        assert version(name) == expected, (name, version(name), expected)
+assert version("mujoco") == "3.3.0", version("mujoco")
+print("MorphBench package versions verified")
+PY
+
+python -m pip freeze > "$MANIMORPH_VENV/requirements.freeze.txt"
+touch "$MANIMORPH_VENV/.morphbench-ready"
+echo "Environment ready: $MANIMORPH_VENV"
