@@ -22,9 +22,17 @@ bash scripts/cluster/setup_env.sh
 module load StdEnv/2023 python/3.11 gcc opencv mujoco/3.3.0
 source "$MANIMORPH_VENV/bin/activate"
 python -m pip install --no-index --find-links "$WHEELHOUSE" -r requirements-morphbench.txt
+# H100 nodes need sm_90 kernels; 2.3.0 is the lowest wheelhouse torch that has them.
+case "${CC_CLUSTER:-}" in
+    rorqual|fir|nibi) TORCH_VERSION=2.3.0 ;;
+    *) TORCH_VERSION=2.2.0 ;;
+esac
+python -m pip install --no-index --find-links "$WHEELHOUSE" "torch==$TORCH_VERSION"
 python -m pip check
+export TORCH_VERSION
 
 python - <<'PY'
+import os
 from importlib.metadata import version
 
 from packaging.version import Version
@@ -35,6 +43,7 @@ for line in open("requirements-morphbench.txt"):
         name, expected = line.split("==")
         assert Version(version(name)).base_version == expected, (name, version(name), expected)
 assert Version(version("mujoco")).base_version == "3.3.0", version("mujoco")
+assert Version(version("torch")).base_version == os.environ["TORCH_VERSION"], version("torch")
 print("MorphBench package versions verified")
 PY
 
