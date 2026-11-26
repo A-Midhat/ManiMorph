@@ -17,7 +17,7 @@ cd "$REPO_ROOT"
 CONFIG_FILE=${1:?Usage: submit_morphbench_job.sh <config.yaml> <seed> <run-id>}
 SEED=${2:?seed required}
 RUN_ID=${3:?run id required}
-METHOD=$(basename "$CONFIG_FILE" .yaml)
+METHOD=$(basename "$CONFIG_FILE" _reach.yaml)
 
 : "${SCRATCH:?SCRATCH must be set by the cluster environment}"
 : "${MORPHBENCH_ROOT:?MORPHBENCH_ROOT must point at the pinned MorphBench checkout}"

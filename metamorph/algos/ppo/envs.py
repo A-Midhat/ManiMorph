@@ -33,6 +33,8 @@ def _build_inner_robosuite_stack(config_dict):
         gym.Env: The top wrapper of the built stack (e.g., SelectKeysWrapper).
     """
     if is_morphbench_task(config_dict['env_name']):
+        if cfg.MODEL.TYPE == "mlp":
+            raise ValueError("MorphBench tasks support node-centric models only")
         base_env = MorphBenchEnvWrapper(
             env_name=config_dict['env_name'],
             robot_names=config_dict['robot_names'],

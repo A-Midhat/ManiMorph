@@ -12,7 +12,7 @@ import numpy as np
 from gym.spaces import Box, Dict
 from robosuite.utils.binding_utils import MjModel
 
-from metamorph.config import cfg
+from metamorph.config import cfg, get_list_cfg
 from metamorph.envs.wrappers.robosuite_wrappers import RobosuiteEnvWrapper
 
 MORPHBENCH_PREFIX = "MorphBench"
@@ -20,6 +20,7 @@ BASE_BODY = "lynx_base"
 EEF_BODY = "ee_cylinder"
 CONTROLLER_NAME = "JOINT_VELOCITY"
 KINEMATIC = "kinematic_sampling"
+CANONICAL_NUM_JOINTS = 6
 
 TASKS = {
     "MorphBenchReach": {
@@ -28,6 +29,18 @@ TASKS = {
         "class": "LynxReachSimPDLimitedEnv",
     },
 }
+
+# Observation keys and sizes; None means one entry per active joint.
+OBS_DIMS = (
+    ("robot0_joint_pos_cos", None),
+    ("robot0_joint_pos_sin", None),
+    ("robot0_joint_vel", None),
+    ("robot0_eef_pos", 3),
+    ("robot0_eef_quat", 4),
+    ("target_pos", 3),
+    ("eef_to_target_pos", 3),
+    ("object-state", 6),
+)
 
 # Built MorphBench envs, keyed by (task, morph). One cache per worker process:
 # RobosuiteSampleWrapper rebuilds its stack on every reset, and building a Lynx
@@ -46,9 +59,6 @@ def morphbench_root() -> Path:
             f"MorphBench checkout not found at {root}; set MORPHBENCH.ROOT or $MORPHBENCH_ROOT"
         )
     return root
-
-
-CANONICAL_NUM_JOINTS = 6
 
 
 class _CanonicalObsLayout:
@@ -104,6 +114,24 @@ def build_lynx_config(task: str, morph: str):
     return lynx_cfg
 
 
+class _AttrDict(dict):
+    """Plain-dict config with attribute access, avoiding OmegaConf overhead on every env step."""
+
+    def __getattr__(self, name):
+        try:
+            return self[name]
+        except KeyError as err:
+            raise AttributeError(name) from err
+
+
+def _to_attr_dict(value):
+    if isinstance(value, dict):
+        return _AttrDict((k, _to_attr_dict(v)) for k, v in value.items())
+    if isinstance(value, list):
+        return [_to_attr_dict(v) for v in value]
+    return value
+
+
 def _sample_reachable_targets(lynx_env, lynx_cfg) -> None:
     """Runs MorphBench's reachable-target sampler on plain-list joint limits (same output, faster)."""
     from lynx.rl.reach.utils import sample_kinematic_reachable_points
@@ -124,6 +152,8 @@ def _sample_reachable_targets(lynx_env, lynx_cfg) -> None:
 def get_lynx_env(task: str, morph: str):
     key = (task, morph)
     if key not in _LYNX_ENV_CACHE:
+        from omegaconf import OmegaConf  # MorphBench-only dependency
+
         env_cls = _import_lynx_env_class(task)
         lynx_cfg = build_lynx_config(task, morph)
         # MorphBench resolves its mesh assets relative to the repository root.
@@ -132,8 +162,10 @@ def get_lynx_env(task: str, morph: str):
         # The sim robot assumes six motors and warns on every read of a shorter arm.
         robot = lynx_env.robot
         robot._motor_ids = robot._motor_ids[: lynx_env.num_joints]
+        lynx_env.verbose_collisions = False
         if cfg.MORPHBENCH.TARGET_SAMPLING == KINEMATIC:
             _sample_reachable_targets(lynx_env, lynx_cfg)
+        lynx_env.cfg = _to_attr_dict(OmegaConf.to_container(lynx_cfg, resolve=True))
         _LYNX_ENV_CACHE[key] = lynx_env
     return _LYNX_ENV_CACHE[key]
 
@@ -156,24 +188,19 @@ class _LynxRobotShim:
 class MorphBenchEnvWrapper(RobosuiteEnvWrapper):
     """One MorphBench morphology and task with robosuite-style obs keys and [-1, 1] joint actions."""
 
-    def __init__(self, env_name: str, robot_names, horizon=None, **_unused):
+    def __init__(self, env_name: str, robot_names):
         if env_name not in TASKS:
             raise ValueError(
                 f"Unknown MorphBench task {env_name}; known: {sorted(TASKS)}"
             )
-        robot_names = (
-            list(robot_names) if not isinstance(robot_names, str) else [robot_names]
-        )
+        robot_names = get_list_cfg(robot_names)
         if len(robot_names) != 1:
             raise ValueError(f"MorphBench tasks take one morphology, got {robot_names}")
 
         self.env_name = env_name
         self.morph = robot_names[0]
-        self.robot_names = robot_names
         self.controller_names = [CONTROLLER_NAME]
         self.loaded_controller_names = [CONTROLLER_NAME]
-        self.gripper_types = None
-        self._robosuite_args = {}
 
         self.lynx = get_lynx_env(env_name, self.morph)
         m = self.lynx.model
@@ -182,76 +209,48 @@ class MorphBenchEnvWrapper(RobosuiteEnvWrapper):
             raise RuntimeError(
                 f"{self.morph}: model has {len(joint_names)} joints, env drives {self.lynx.num_joints}"
             )
-        self._qvel_adr = np.array([m.jnt_dofadr[j] for j in range(m.njnt)])
+        self._qvel_adr = m.jnt_dofadr
         self._command_scale = np.asarray(self.lynx.action_space.high, dtype=np.float32)
 
         self.env = SimpleNamespace(robots=[_LynxRobotShim(self.morph, joint_names)])
         self.sim = SimpleNamespace(model=MjModel(m))
         self.num_robots = 1
-        self.resolve_ancestor_nodes = True
-
-        self.horizon = int(self.lynx.max_episode_steps)
-        if horizon is not None and int(horizon) != self.horizon:
-            raise ValueError(
-                f"Horizon {horizon} differs from MorphBench's {self.horizon} for {env_name}"
-            )
-        self._max_episode_steps = self.horizon
+        self.horizon = self._max_episode_steps = int(self.lynx.max_episode_steps)
         self._elapsed_steps = 0
 
         n = len(joint_names)
-        self.action_space = Box(
-            -np.ones(n, np.float32), np.ones(n, np.float32), dtype=np.float32
-        )
-        self.observation_space = self._build_observation_space(n)
-
-        self.metadata_per_robot = self._extract_robot_metadata()
-        self.action_dim_per_robot = [n]
-        self.total_action_dim = n
-        self.metadata["robots_metadata_list"] = self.metadata_per_robot
-        self.closed = False
-
-    @staticmethod
-    def _build_observation_space(num_joints: int) -> Dict:
-        inf = np.inf
-        shapes = OrderedDict(
-            [
-                ("robot0_joint_pos_cos", num_joints),
-                ("robot0_joint_pos_sin", num_joints),
-                ("robot0_joint_vel", num_joints),
-                ("robot0_eef_pos", 3),
-                ("robot0_eef_quat", 4),
-                ("target_pos", 3),
-                ("eef_to_target_pos", 3),
-                ("object-state", 6),
-            ]
-        )
-        return Dict(
+        self.action_space = Box(-1.0, 1.0, (n,), np.float32)
+        self.observation_space = Dict(
             OrderedDict(
-                (k, Box(-inf, inf, (d,), np.float32)) for k, d in shapes.items()
+                (key, Box(-np.inf, np.inf, (n if dim is None else dim,), np.float32))
+                for key, dim in OBS_DIMS
             )
         )
+        self.metadata_per_robot = self._extract_robot_metadata()
+        self.action_dim_per_robot = [md["action_dim"] for md in self.metadata_per_robot]
+        self.total_action_dim = sum(self.action_dim_per_robot)
+        self.metadata["robots_metadata_list"] = self.metadata_per_robot
+        self.closed = False
 
     def _observation(self, lynx_obs: np.ndarray) -> OrderedDict:
         """Split MorphBench's flat ``[qpos, ee_pos, target_pos]`` obs into robosuite-style keys."""
         n = self.lynx.num_joints
-        qpos = lynx_obs[:n]
-        eef_pos = lynx_obs[n : n + 3]
-        target_pos = lynx_obs[-3:]
+        qpos, eef_pos, target_pos = lynx_obs[:n], lynx_obs[n : n + 3], lynx_obs[-3:]
         _, eef_quat = self.lynx.sensor.get_relative_pose()
         eef_to_target = target_pos - eef_pos
+        values = {
+            "robot0_joint_pos_cos": np.cos(qpos),
+            "robot0_joint_pos_sin": np.sin(qpos),
+            "robot0_joint_vel": self.lynx.data.qvel[self._qvel_adr],
+            "robot0_eef_pos": eef_pos,
+            "robot0_eef_quat": eef_quat,
+            "target_pos": target_pos,
+            "eef_to_target_pos": eef_to_target,
+            "object-state": np.concatenate([target_pos, eef_to_target]),
+        }
         obs = OrderedDict(
-            [
-                ("robot0_joint_pos_cos", np.cos(qpos)),
-                ("robot0_joint_pos_sin", np.sin(qpos)),
-                ("robot0_joint_vel", self.lynx.data.qvel[self._qvel_adr]),
-                ("robot0_eef_pos", eef_pos),
-                ("robot0_eef_quat", np.asarray(eef_quat)),
-                ("target_pos", target_pos),
-                ("eef_to_target_pos", eef_to_target),
-                ("object-state", np.concatenate([target_pos, eef_to_target])),
-            ]
+            (k, np.asarray(values[k], dtype=np.float32)) for k, _ in OBS_DIMS
         )
-        obs = OrderedDict((k, np.asarray(v, dtype=np.float32)) for k, v in obs.items())
         obs["robots_metadata_list"] = self.metadata_per_robot
         return obs
 
@@ -296,10 +295,6 @@ class MorphBenchEnvWrapper(RobosuiteEnvWrapper):
             info.setdefault("episode", {})
             info["episode"]["success"] = success
         return self._observation(lynx_obs), float(reward), done, info
-
-    def seed(self, seed=None):
-        self.action_space.seed(seed)
-        return [seed]
 
     def close(self):
         # The Lynx env is cached for reuse by the next episode in this worker.

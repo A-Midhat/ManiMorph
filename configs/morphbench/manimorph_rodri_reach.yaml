@@ -27,13 +27,8 @@ ROBOSUITE:
   GRIPPER_TYPES: [null]
   MAX_OBJECT_STATE_DIM: 50
 
-  ENV_ARGS:
-    horizon: 50
 
 MORPHBENCH:
-  ROOT: "${MORPHBENCH_ROOT}"
-  MORPH_DIR: "models/morphbench20/morphologies"
-  TARGET_SAMPLING: "kinematic_sampling"
   HELDOUT_MORPHOLOGIES: [
     "morph_002_v2", "morph_006", "morph_013", "morph_018"
   ]

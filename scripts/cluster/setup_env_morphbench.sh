@@ -22,13 +22,14 @@ bash scripts/cluster/setup_env.sh
 module load StdEnv/2023 python/3.11 gcc opencv mujoco/3.3.0
 source "$MANIMORPH_VENV/bin/activate"
 python -m pip install --no-index --find-links "$WHEELHOUSE" -r requirements-morphbench.txt
+python -m pip check
 # H100 nodes need sm_90 kernels; 2.3.0 is the lowest wheelhouse torch that has them.
 case "${CC_CLUSTER:-}" in
     rorqual|fir|nibi) TORCH_VERSION=2.3.0 ;;
     *) TORCH_VERSION=2.2.0 ;;
 esac
-python -m pip install --no-index --find-links "$WHEELHOUSE" "torch==$TORCH_VERSION"
-python -m pip check
+# --no-deps: the metamorph package pins torch 2.2.0, which is the point of the swap.
+python -m pip install --no-index --no-deps --find-links "$WHEELHOUSE" "torch==$TORCH_VERSION"
 export TORCH_VERSION
 
 python - <<'PY'
@@ -42,7 +43,6 @@ for line in open("requirements-morphbench.txt"):
     if line:
         name, expected = line.split("==")
         assert Version(version(name)).base_version == expected, (name, version(name), expected)
-assert Version(version("mujoco")).base_version == "3.3.0", version("mujoco")
 assert Version(version("torch")).base_version == os.environ["TORCH_VERSION"], version("torch")
 print("MorphBench package versions verified")
 PY

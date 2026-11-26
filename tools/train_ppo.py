@@ -19,17 +19,12 @@ from metamorph.utils import robosuite_utils as ru
 from metamorph.utils import file as fu
 from metamorph.utils import sample as su
 from metamorph.utils import sweep as swu
-from metamorph.envs.wrappers.morphbench_wrappers import is_morphbench_task
 
 
 def set_cfg_options():
     calculate_max_iters()
     maybe_infer_morphs()
-    if cfg.ENV_NAME == "Robosuite-v0" and all(map(is_morphbench_task, cfg.ROBOSUITE.ENV_NAMES)):
-        # Node-centric MorphBench obs are padded to the configured MAX_LIMBS/MAX_JOINTS.
-        if cfg.MODEL.TYPE == "mlp":
-            raise ValueError("MorphBench tasks support node-centric models only")
-    elif cfg.ENV_NAME == "Robosuite-v0":
+    if cfg.ENV_NAME == "Robosuite-v0":
         calculate_max_limbs_joints_robosuite() 
     else:
         # modular/unimal  
@@ -51,7 +46,6 @@ def calculate_max_limbs_joints_robosuite():
         "ignore_done": True, "use_camera_obs": False, 
         "control_freq": 20, "horizon": 10
         }
-    max_l, max_j = ru.max_limbs_joints(morphs,  env_names, controllers, common_args)
     # HARD CODED: 
     # limbs calc (base + joints + gripper) i.e. Panda becomes 9 instead of just 7 
     # robosuite actions depends on the controller , i.e. osc_pose 6 + gripper dim, joint_velocisity 7 + gripper
@@ -60,6 +54,8 @@ def calculate_max_limbs_joints_robosuite():
     # else we would use node cetnric and it already has act masking built with in (robosuite_wrappers.py)
     
     if cfg.MODEL.TYPE == "mlp":
+        # Node-centric models pad to the configured MAX_LIMBS/MAX_JOINTS instead.
+        max_l, max_j = ru.max_limbs_joints(morphs,  env_names, controllers, common_args)
         if len(morphs) == 1 and isinstance(morphs[0], (list, tuple)):
             # no need for padding for SR
             # also we remove the base from the strucure 

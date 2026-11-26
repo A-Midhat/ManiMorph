@@ -14,7 +14,6 @@ from metamorph.algos.ppo.envs import make_vec_envs, set_ob_rms
 from metamorph.algos.ppo.model import Agent
 from metamorph.config import cfg
 
-CONTROLLER = "JOINT_VELOCITY"
 FIELDS = [
     "morph",
     "split",
@@ -66,7 +65,7 @@ def evaluate_morph(
 ) -> dict:
     cfg.ROBOSUITE.TRAINING_MORPHOLOGIES = [morph]
     cfg.ROBOSUITE.ENV_NAMES = [task]
-    cfg.ROBOSUITE.CONTROLLERS = [CONTROLLER]
+    cfg.ROBOSUITE.CONTROLLERS = cfg.ROBOSUITE.CONTROLLERS[:1]
     envs = make_vec_envs(
         training=False, norm_rew=False, num_env=args.num_envs, seed=args.seed
     )
