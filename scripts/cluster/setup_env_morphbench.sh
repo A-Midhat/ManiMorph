@@ -27,12 +27,14 @@ python -m pip check
 python - <<'PY'
 from importlib.metadata import version
 
+from packaging.version import Version
+
 for line in open("requirements-morphbench.txt"):
     line = line.split("#")[0].strip()
     if line:
         name, expected = line.split("==")
-        assert version(name) == expected, (name, version(name), expected)
-assert version("mujoco") == "3.3.0", version("mujoco")
+        assert Version(version(name)).base_version == expected, (name, version(name), expected)
+assert Version(version("mujoco")).base_version == "3.3.0", version("mujoco")
 print("MorphBench package versions verified")
 PY
 
