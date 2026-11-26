@@ -1,7 +1,6 @@
-"""Summarise MorphBench eval.csv files into per-method train/held-out success.
+"""Summarise <campaign>/<task>/<method>/seed_*/eval.csv into per-method train/held-out success.
 
 Usage: python tools/morphbench_summary.py <campaign_dir> [--out summary.csv]
-Expects <campaign_dir>/<task>/<method>/seed_<seed>/eval.csv.
 """
 
 import argparse

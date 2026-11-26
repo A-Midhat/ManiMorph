@@ -1,10 +1,4 @@
-"""Expose a MorphBench Lynx-arm MuJoCo task as a RobosuiteEnvWrapper.
-
-The node-centric observation and action wrappers read a small robosuite surface
-(robot model names, joint lists, ``sim.model`` bindings, ``robot0_*`` obs keys);
-this module provides that surface so every architecture runs on MorphBench
-through the same tokenisation it uses on robosuite.
-"""
+"""MorphBench Lynx-arm tasks exposed through the RobosuiteEnvWrapper interface."""
 
 import contextlib
 import os
@@ -58,11 +52,7 @@ CANONICAL_NUM_JOINTS = 6
 
 
 class _CanonicalObsLayout:
-    """Pads the joint block of MorphBench's flat obs to six slots before reward and info.
-
-    MorphBench's reach reward and info read the end-effector and target at fixed
-    offsets that assume a six-joint arm, which is wrong for shorter morphologies.
-    """
+    """Pads MorphBench's flat obs to the six-joint layout its reward and info indexing assume."""
 
     def _canonical_obs(self, observation: np.ndarray) -> np.ndarray:
         n = self.num_joints
@@ -115,11 +105,7 @@ def build_lynx_config(task: str, morph: str):
 
 
 def _sample_reachable_targets(lynx_env, lynx_cfg) -> None:
-    """Run MorphBench's reachable-target sampler on plain joint limits.
-
-    Equivalent to constructing the env with kinematic sampling, without iterating
-    OmegaConf lists inside the sampler's 10k-sample loop.
-    """
+    """Runs MorphBench's reachable-target sampler on plain-list joint limits (same output, faster)."""
     from lynx.rl.reach.utils import sample_kinematic_reachable_points
     from omegaconf import OmegaConf  # MorphBench-only dependency
 
@@ -168,11 +154,7 @@ class _LynxRobotShim:
 
 
 class MorphBenchEnvWrapper(RobosuiteEnvWrapper):
-    """One MorphBench morphology on one MorphBench task, with robosuite-style obs keys.
-
-    Actions are normalised to [-1, 1] per active joint and scaled to MorphBench's
-    relative joint command range. Reward, termination and success are MorphBench's.
-    """
+    """One MorphBench morphology and task with robosuite-style obs keys and [-1, 1] joint actions."""
 
     def __init__(self, env_name: str, robot_names, horizon=None, **_unused):
         if env_name not in TASKS:
