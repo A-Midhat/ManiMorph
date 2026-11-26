@@ -14,6 +14,7 @@ PACKAGES = (
     ("pynput", "1.8.1"),
     ("python-xlib", "0.33"),
     ("robosuite", "1.4.1"),
+    ("pyrr", "0.10.3"),  # requirements-morphbench.txt
 )
 
 
