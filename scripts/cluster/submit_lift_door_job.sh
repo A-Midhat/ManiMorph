@@ -11,7 +11,7 @@ set -eEuo pipefail
 export PYTHONDONTWRITEBYTECODE=1
 
 REPO_ROOT=${MANIMORPH_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)}
-if [ ! -d "$REPO_ROOT/.git" ]; then
+if [ ! -e "$REPO_ROOT/.git" ]; then
     echo "ManiMorph repository not found: $REPO_ROOT" >&2
     echo "Submit through scripts/cluster/launch_lift_door_matrix.sh so MANIMORPH_REPO_ROOT is exported." >&2
     exit 1
