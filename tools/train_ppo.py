@@ -11,6 +11,7 @@ from robosuite.controllers import load_controller_config
 
 from metamorph.algos.ppo.ppo import PPO
 from metamorph.algos.ppo.ppo_plus import PPOPlus
+from metamorph.algos.ppo.reppo import REPPO
 from metamorph.algos.spo.spo import SPO
 from metamorph.config import cfg
 from metamorph.config import dump_cfg
@@ -283,7 +284,12 @@ def ppo_train():
     trainer = None
     training_succeeded = False
     try:
-        if cfg.PPO_PLUS.ENABLED:
+        if cfg.PPO_PLUS.ENABLED and cfg.REPPO.ENABLED:
+            raise ValueError("PPO_PLUS.ENABLED and REPPO.ENABLED are mutually exclusive")
+        if cfg.REPPO.ENABLED:
+            print("Using REPPO for training")
+            trainer = REPPO()
+        elif cfg.PPO_PLUS.ENABLED:
             print("Using PPO+ for training")
             trainer = PPOPlus()
         elif cfg.PPO.USE_SPO:

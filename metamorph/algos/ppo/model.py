@@ -16,6 +16,7 @@ from .transformer import TransformerEncoderLayerResidual
 from .gnn import GNNEncoder, GNNEncoderLayerResidual, build_adjacency_matrix
 from .rodrigues import RodriNetEncoder, build_parent_index
 from .ppo_plus_utils import tanh_log_det_jacobian
+from . import reppo_utils
 
 
 def symlog(x):
@@ -1150,6 +1151,146 @@ class ActorCriticPlus(nn.Module):
             raise NotImplementedError(
                 "ActorCriticPlus scores stored pre-squash samples through log_prob_pre"
             )
+        return val, pi, None, None, 0., 0.
+
+
+class RMSNorm(nn.Module):
+    def __init__(self, dim, eps=1e-6):
+        super().__init__()
+        self.eps = eps
+        self.weight = nn.Parameter(torch.ones(dim))
+
+    def forward(self, x):
+        return x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + self.eps) * self.weight
+
+
+def _reppo_head(in_dim, hidden_dim, out_dim):
+    """SiLU -> Linear -> RMSNorm -> SiLU -> Linear, the reference REPPO head shape."""
+    return nn.Sequential(
+        nn.SiLU(), nn.Linear(in_dim, hidden_dim), RMSNorm(hidden_dim), nn.SiLU(),
+        nn.Linear(hidden_dim, out_dim),
+    )
+
+
+class ReppoCritic(nn.Module):
+    """Categorical Q(s, a) on the morphology encoder, with REPPO's latent prediction head.
+
+    Node tokens carry their own action scalars as in `QNet`; the per-node outputs are
+    mask-mean-pooled into the features f(s, a) that feed the HL-Gauss value head and the
+    head that predicts f(s', a') for the auxiliary loss.
+    """
+
+    def __init__(self, obs_space, node_out_dim):
+        super().__init__()
+        args = cfg.REPPO
+        self.seq_len = cfg.MODEL.MAX_LIMBS
+        self.node_out_dim = node_out_dim
+        self.feature_dim = args.CRITIC_NODE_DIM
+        self.net = TransformerModel(obs_space, self.feature_dim, extra_node_in_dim=node_out_dim)
+        self.value_head = _reppo_head(self.feature_dim, args.CRITIC_HEAD_DIM, args.NUM_BINS)
+        self.pred_head = _reppo_head(self.feature_dim, args.CRITIC_HEAD_DIM, self.feature_dim)
+        self.register_buffer("centers", reppo_utils.bin_centers(args.V_MIN, args.V_MAX, args.NUM_BINS))
+        self.zero_init_scale = args.ZERO_INIT_SCALE
+        self.zero_dist = nn.Parameter(
+            reppo_utils.hl_gauss_targets(torch.zeros(()), args.V_MIN, args.V_MAX, args.NUM_BINS)
+        )
+
+    def forward(self, unpacked, act, unimal_ids=None):
+        """Returns `(value (B,), logits (B, bins), next_pred (B, F), features (B, F))`."""
+        obs_nodes, obs_mask, act_mask, obs_context, obs_env, obs_cm_mask, morphology_info = unpacked
+        batch_size = act.shape[0]
+        act = act.masked_fill(act_mask, 0.0)
+        act_nodes = act.reshape(batch_size, self.seq_len, self.node_out_dim).permute(1, 0, 2)
+        x = torch.cat([obs_nodes, act_nodes], dim=-1)
+        out, _, _ = self.net(x, obs_mask, obs_env, obs_cm_mask, obs_context, morphology_info,
+                             unimal_ids=unimal_ids)
+        nodes = out.view(batch_size, self.seq_len, self.feature_dim)
+        valid = (~obs_mask).unsqueeze(-1).float()
+        features = (nodes * valid).sum(1) / valid.sum(1).clamp(min=1.0)
+        logits = self.value_head(features)
+        if self.zero_init_scale:
+            logits = logits + self.zero_init_scale * self.zero_dist
+        value = reppo_utils.categorical_to_scalar(logits, self.centers)
+        return value, logits, self.pred_head(features), features
+
+
+class ActorCriticReppo(nn.Module):
+    """REPPO actor-critic: tanh-Gaussian actor with state-dependent std, one `ReppoCritic`,
+    and the log entropy temperature and log KL multiplier, which the actor optimizer steps.
+
+    `forward` keeps `ActorCritic`'s return signature so `Agent` and the evaluation tools
+    work unchanged.
+    """
+
+    def __init__(self, obs_space, action_space):
+        super().__init__()
+        if cfg.ENV_NAME != "Robosuite-v0" or cfg.MODEL.TYPE not in ('transformer', 'gnn'):
+            raise ValueError("REPPO is wired for Robosuite-v0 with a transformer/gnn model only.")
+        args = cfg.REPPO
+        self.seq_len = cfg.MODEL.MAX_LIMBS
+        self.node_out_dim = cfg.MODEL.TRANSFORMER.DECODER_OUT_DIM
+        self.log_std_min = args.LOG_STD_MIN
+        self.log_std_max = args.LOG_STD_MAX
+        self.mu_net = TransformerModel(obs_space, 2 * self.node_out_dim)
+        self.critic = ReppoCritic(obs_space, self.node_out_dim)
+        self.log_alpha = nn.Parameter(torch.tensor(math.log(args.ENT_START)))
+        self.log_beta = nn.Parameter(torch.tensor(math.log(args.KL_START)))
+
+    @property
+    def alpha(self):
+        return self.log_alpha.exp()
+
+    @property
+    def beta(self):
+        return self.log_beta.exp()
+
+    def actor_parameters(self):
+        return list(self.mu_net.parameters()) + [self.log_alpha, self.log_beta]
+
+    def critic_parameters(self):
+        return list(self.critic.parameters())
+
+    def policy(self, obs, unimal_ids=None, unpacked=None, mu_net=None):
+        """Returns `(pi, unpacked)` with `pi` a `TanhGaussian` over all action scalars.
+
+        `mu_net` substitutes another actor network of the same shape, e.g. the rollout copy.
+        """
+        if unpacked is None:
+            unpacked = _unpack_node_obs(obs)
+        obs_nodes, obs_mask, act_mask, obs_context, obs_env, obs_cm_mask, morphology_info = unpacked
+        out, _, _ = (mu_net or self.mu_net)(obs_nodes, obs_mask, obs_env, obs_cm_mask, obs_context,
+                                morphology_info, unimal_ids=unimal_ids)
+        raw = out.view(out.shape[0], self.seq_len, 2 * self.node_out_dim)
+        mean = raw[..., :self.node_out_dim].reshape(out.shape[0], -1)
+        log_std = raw[..., self.node_out_dim:].reshape(out.shape[0], -1)
+        log_std = log_std.clamp(self.log_std_min, self.log_std_max)
+        return TanhGaussian(mean, log_std.exp()), unpacked
+
+    @staticmethod
+    def masked_log_prob(pi, u, act_mask):
+        """(B,) log pi(tanh(u)|s) summed over the valid action scalars, and (B,) their count."""
+        logp = pi.log_prob_pre(u).masked_fill(act_mask, 0.0).sum(-1)
+        return logp, (~act_mask).float().sum(-1)
+
+    def q(self, unpacked, act, unimal_ids=None):
+        return self.critic(unpacked, act, unimal_ids=unimal_ids)
+
+    @torch.no_grad()
+    def act(self, obs, unimal_ids=None, deterministic=False):
+        """Returns `(act, pre_act, logp)` with act = tanh(pre_act)."""
+        pi, unpacked = self.policy(obs, unimal_ids)
+        u = pi.dist.mean if deterministic else pi.sample_pre()
+        logp, _ = self.masked_log_prob(pi, u, unpacked[2])
+        return torch.tanh(u), u, logp.unsqueeze(-1)
+
+    def forward(self, obs, act=None, return_attention=False, dropout_mask_v=None,
+                dropout_mask_mu=None, unimal_ids=None, compute_val=True):
+        if act is not None:
+            raise NotImplementedError("ActorCriticReppo scores pre-squash samples in the trainer")
+        pi, unpacked = self.policy(obs, unimal_ids)
+        val = 0.
+        if compute_val:
+            val = self.critic(unpacked, pi.sample(), unimal_ids=unimal_ids)[0].unsqueeze(-1)
         return val, pi, None, None, 0., 0.
 
 

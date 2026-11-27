@@ -69,6 +69,7 @@ class PPOPlus(PPO):
         # LR unless PPO_PLUS.LR_SCHEDULE re-enables it on the actor.
         self.optimizer = self.actor_optimizer
         self.lr_scale = [1. for _ in self.actor_optimizer.param_groups]
+        self.use_lr_schedule = args.LR_SCHEDULE
 
         self.fixed_alpha = (
             torch.tensor(float(args.FIXED_TEMPERATURE), device=self.device)
@@ -118,33 +119,12 @@ class PPOPlus(PPO):
             if cfg.PPO.EARLY_EXIT and cur_iter >= cfg.PPO.EARLY_EXIT_MAX_ITERS:
                 break
 
-            if cfg.PPO_PLUS.LR_SCHEDULE:
+            if self.use_lr_schedule:
                 lr = ou.get_iter_lr(cur_iter)
                 ou.set_lr(self.actor_optimizer, lr, self.lr_scale)
 
             rollout_start = time.time()
-            for step in range(cfg.PPO.TIMESTEPS):
-                unimal_ids = self._unimal_ids()
-                unimal_ids_cuda = torch.tensor(unimal_ids, dtype=torch.long, device=self.device)
-                task_ids_for_model = task_id_map[unimal_ids_cuda]
-                act, pre_act, logp = self.actor_critic.act(obs, unimal_ids=task_ids_for_model)
-
-                next_obs, reward, done, infos = self.envs.step(act)
-                self.train_meter.add_ep_info(infos, cur_iter)
-                masks = torch.tensor(
-                    [[0.0] if done_ else [1.0] for done_ in done],
-                    dtype=torch.float32, device=self.device,
-                )
-                timeouts = torch.tensor(
-                    [[0.0] if "timeout" in info.keys() else [1.0] for info in infos],
-                    dtype=torch.float32, device=self.device,
-                )
-                self.rollout.insert(obs, act, pre_act, logp, reward, masks, timeouts, unimal_ids_cuda)
-                obs = next_obs
-
-            unimal_ids_cuda = torch.tensor(self._unimal_ids(), dtype=torch.long, device=self.device)
-            self.rollout.set_final(obs, unimal_ids_cuda)
-            self.replay.add_rollout(self.rollout)
+            obs = self._collect(obs, cur_iter, task_id_map)
             self.rollout_seconds = time.time() - rollout_start
 
             self.train_on_batch(cur_iter, task_id_map)
@@ -190,6 +170,34 @@ class PPOPlus(PPO):
                 return
 
         print("Finished Training: {}".format(self.file_prefix))
+
+    def _step_envs(self, act, cur_iter):
+        """Steps the envs and returns `(next_obs, reward, masks, timeouts)` as (P, 1) tensors."""
+        next_obs, reward, done, infos = self.envs.step(act)
+        self.train_meter.add_ep_info(infos, cur_iter)
+        masks = torch.tensor(
+            [[0.0] if done_ else [1.0] for done_ in done],
+            dtype=torch.float32, device=self.device,
+        )
+        timeouts = torch.tensor(
+            [[0.0] if "timeout" in info.keys() else [1.0] for info in infos],
+            dtype=torch.float32, device=self.device,
+        )
+        return next_obs, reward, masks, timeouts
+
+    def _collect(self, obs, cur_iter, task_id_map):
+        """Fills the rollout and the replay ring; returns the observation to continue from."""
+        for step in range(cfg.PPO.TIMESTEPS):
+            unimal_ids_cuda = torch.tensor(self._unimal_ids(), dtype=torch.long, device=self.device)
+            act, pre_act, logp = self.actor_critic.act(obs, unimal_ids=task_id_map[unimal_ids_cuda])
+            next_obs, reward, masks, timeouts = self._step_envs(act, cur_iter)
+            self.rollout.insert(obs, act, pre_act, logp, reward, masks, timeouts, unimal_ids_cuda)
+            obs = next_obs
+
+        unimal_ids_cuda = torch.tensor(self._unimal_ids(), dtype=torch.long, device=self.device)
+        self.rollout.set_final(obs, unimal_ids_cuda)
+        self.replay.add_rollout(self.rollout)
+        return obs
 
     def _soft_values(self, task_id_map):
         """(T+1, P, 1) soft value of every rollout observation plus the final one."""

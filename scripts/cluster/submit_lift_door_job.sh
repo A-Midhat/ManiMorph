@@ -68,8 +68,9 @@ ALGO=${MANIMORPH_ALGO:-ppo}
 case "$ALGO" in
     ppo) ALGO_SUFFIX="" ;;
     ppoplus) ALGO_SUFFIX="-ppoplus" ;;
+    reppo) ALGO_SUFFIX="-reppo" ;;
     *)
-        echo "MANIMORPH_ALGO must be ppo or ppoplus: $ALGO" >&2
+        echo "MANIMORPH_ALGO must be ppo, ppoplus or reppo: $ALGO" >&2
         exit 1
         ;;
 esac
@@ -266,6 +267,12 @@ if [ -n "${MANIMORPH_JACO_GRIPPER:-}" ]; then
 fi
 if [ "$ALGO" = "ppoplus" ]; then
     EXTRA_OPTS+=(PPO_PLUS.ENABLED True)
+fi
+# REPPO's KL trust region compares the rollout policy with the updated one on the
+# same input, so the embedding dropout has to be off for that KL to be meaningful.
+# MANIMORPH_EXTRA_OPTS can turn it back on for the dropout check.
+if [ "$ALGO" = "reppo" ]; then
+    EXTRA_OPTS+=(REPPO.ENABLED True MODEL.TRANSFORMER.EMBEDDING_DROPOUT False)
 fi
 # Generic escape hatch for one-off diagnostics (e.g. a timing run's reduced
 # budget) that do not warrant their own named override. Space-separated

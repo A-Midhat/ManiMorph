@@ -845,6 +845,45 @@ _C.PPO_PLUS.BOUND_ACTIONS = True
 # residual-stream hypothesis on the Q critics.
 _C.PPO_PLUS.CRITIC_FINAL_NORM = False
 
+# ----------------------------------------------------------------------------#
+# REPPO (Voelcker et al., arXiv 2507.11019): on-policy pathwise actor through a
+# categorical Q critic, with KL and entropy multipliers. Shares PPO.TIMESTEPS,
+# PPO.NUM_ENVS, PPO.EPOCHS, PPO.BATCH_SIZE (minibatch), PPO.GAMMA and
+# PPO.GAE_LAMBDA (the TD(lambda) of the Q-targets) with the PPO baseline.
+# ----------------------------------------------------------------------------#
+_C.REPPO = CN()
+_C.REPPO.ENABLED = False
+_C.REPPO.ACTOR_LR = 3e-4
+_C.REPPO.CRITIC_LR = 3e-4
+_C.REPPO.MAX_GRAD_NORM = 0.5
+# Value support of the HL-Gauss critic; targets outside it are clamped and
+# logged as reppo/target_out_of_support_frac.
+_C.REPPO.V_MIN = -50.0
+_C.REPPO.V_MAX = 150.0
+_C.REPPO.NUM_BINS = 201
+# Scale of the trainable hl_gauss(0) logit bias that starts the critic at Q = 0.
+_C.REPPO.ZERO_INIT_SCALE = 40.9
+# Per-node feature width of the critic transformer before the masked mean pool,
+# and the hidden width of its value and prediction heads.
+_C.REPPO.CRITIC_NODE_DIM = 64
+_C.REPPO.CRITIC_HEAD_DIM = 256
+_C.REPPO.AUX_LOSS_MULT = 1.0
+# clipped | full | none
+_C.REPPO.KL_MODE = "clipped"
+_C.REPPO.KL_TARGET = 0.1
+# mc (reference, MC_KL_SAMPLES draws) | exact (closed form)
+_C.REPPO.KL_ESTIMATOR = "mc"
+_C.REPPO.MC_KL_SAMPLES = 16
+_C.REPPO.KL_START = 0.01
+_C.REPPO.ENT_START = 0.01
+# Entropy floor per sample is -ENT_TARGET_MULT * (number of valid action scalars).
+_C.REPPO.ENT_TARGET_MULT = 0.5
+_C.REPPO.UPDATE_ENTROPY_DUAL = True
+_C.REPPO.UPDATE_KL_DUAL = True
+_C.REPPO.LOG_STD_MIN = -10.0
+_C.REPPO.LOG_STD_MAX = 2.0
+_C.REPPO.LR_SCHEDULE = False
+
 
 
 
