@@ -182,6 +182,14 @@ def _import_lynx_env_class(task: str):
     return type(f"Canonical{spec['class']}", (_CanonicalObsLayout, lynx_cls), {})
 
 
+def morph_num_joints(morph: str) -> int:
+    """Active joint count from the morphology yaml, without building the env."""
+    from omegaconf import OmegaConf  # MorphBench-only dependency
+
+    morph_yaml = morphbench_root() / cfg.MORPHBENCH.MORPH_DIR / f"{morph}.yaml"
+    return int(OmegaConf.load(morph_yaml).MorphConfig.robot_description_dict.num_joints)
+
+
 def build_lynx_config(task: str, morph: str):
     """Task config from MorphBench with the morph's description and our run overrides."""
     from omegaconf import OmegaConf  # MorphBench-only dependency
@@ -449,6 +457,9 @@ class MorphBenchEnvWrapper(RobosuiteEnvWrapper):
         self._obs_dims = ROBOT_OBS_DIMS + object_obs + (
             ("object-state", sum(dim for _, dim in object_obs)),
         )
+        if cfg.MODEL.TYPE == "mlp":
+            # RobosuiteMLPFlattener reads robosuite's concatenated proprio key.
+            self._obs_dims += (("robot0_proprio-state", 3 * len(joint_names) + 7),)
         self._command_scale = np.asarray(self.lynx.action_space.high, dtype=np.float32)
         home = home_pose_deg(env_name, self.morph)
         self._home_deg = None if home is None else np.asarray(home, dtype=np.float64)
@@ -496,6 +507,8 @@ class MorphBenchEnvWrapper(RobosuiteEnvWrapper):
             "robot0_eef_quat": eef_quat,
             **object_values,
         }
+        if cfg.MODEL.TYPE == "mlp":
+            values["robot0_proprio-state"] = np.concatenate([values[k] for k, _ in ROBOT_OBS_DIMS])
         obs = OrderedDict(
             (k, np.asarray(values[k], dtype=np.float32)) for k, _ in self._obs_dims
         )

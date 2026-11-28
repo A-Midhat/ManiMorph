@@ -1103,7 +1103,9 @@ class RobosuiteMLPFlattener(gym.ObservationWrapper):
         keys.append("object-state")
         # keys.extend(cfg.ROBOSUITE.get("EXTERO_KEYS", [])) # OPTIONAL
 
-        keys = list(set(keys))
+        # Order-preserving dedupe: set order follows per-process string hashing, which
+        # would concatenate the keys differently in different env workers.
+        keys = list(dict.fromkeys(keys))
         return keys
 
     def _flatten_and_pad(self, obs_dict):

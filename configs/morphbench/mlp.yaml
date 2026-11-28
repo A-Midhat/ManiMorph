@@ -1,0 +1,46 @@
+ENV_NAME: "Robosuite-v0"
+
+# MorphBench single-robot MLP reference (the paper's SR-ST baseline): one arm, one task;
+# set ROBOSUITE.TRAINING_MORPHOLOGIES to the arm and MORPHBENCH.TASKS to the task.
+
+ROBOSUITE:
+  TASK_TYPE: "SR"
+  TRAINING_MORPHOLOGIES: ["morph_013"]
+  CONTROLLERS: ["JOINT_VELOCITY"]
+  GRIPPER_TYPES: [null]
+
+MORPHBENCH:
+  TASKS: ["MorphBenchPush"]
+  HELDOUT_MORPHOLOGIES: []
+
+ENV:
+  KEYS_TO_KEEP: ["proprioceptive", "obs_padding_mask", "act_padding_mask", "edges", "context"]
+
+MODEL:
+  TYPE: "mlp"
+  OBS_TYPES: ["proprioceptive", "obs_padding_mask", "act_padding_mask", "edges", "context"]
+  OBS_TO_NORM: []
+  DECODER_OUT_DIM: 1
+  ACTION_STD_FIXED: False
+  MLP:
+    LAYER_NUM: 4
+
+# Hyperparameters as configs/robosuite_baseline/*.yaml; 10M steps as the paper's SRST line.
+PPO:
+  MAX_STATE_ACTION_PAIRS: 1e7
+  TIMESTEPS: 2560
+  NUM_ENVS: 8
+  KL_TARGET_COEF: 6.0
+  ENTROPY_COEF: 0.001
+  BATCH_SIZE: 5120
+  BASE_LR: 0.001
+
+RNG_SEED: 1409
+DEVICE: "cuda:0"
+LOG_PERIOD: 10
+CHECKPOINT_PERIOD: 100
+
+LOGGING:
+  USE_WANDB: True
+  PROJECT: "ManiMorph-MorphBench"
+  ENTITY: "mprzystupa"

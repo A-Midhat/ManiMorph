@@ -16,6 +16,7 @@ from metamorph.config import dump_cfg
 from metamorph.config import get_list_cfg
 
 from metamorph.utils import robosuite_utils as ru 
+from metamorph.envs.wrappers.morphbench_wrappers import is_morphbench_task, morph_num_joints
 from metamorph.utils import file as fu
 from metamorph.utils import sample as su
 from metamorph.utils import sweep as swu
@@ -68,7 +69,12 @@ def calculate_max_limbs_joints_robosuite():
     
     if cfg.MODEL.TYPE == "mlp":
         # Node-centric models pad to the configured MAX_LIMBS/MAX_JOINTS instead.
-        max_l, max_j = ru.max_limbs_joints(morphs,  env_names, controllers, common_args)
+        if all(is_morphbench_task(name) for name in env_names):
+            # Base, one link per joint and the hand, as robosuite counts them.
+            num_joints = max(morph_num_joints(m) for m in morphs)
+            max_l, max_j = num_joints + 2, num_joints + 1
+        else:
+            max_l, max_j = ru.max_limbs_joints(morphs,  env_names, controllers, common_args)
         if len(morphs) == 1 and isinstance(morphs[0], (list, tuple)):
             # no need for padding for SR
             # also we remove the base from the strucure 

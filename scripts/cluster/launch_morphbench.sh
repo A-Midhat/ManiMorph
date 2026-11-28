@@ -38,7 +38,7 @@ Usage: bash scripts/cluster/launch_morphbench.sh --gres G --cpus N --mem M --tim
                       several train one multi-task policy
   --control MODE      joint (default) or cartesian (end-effector IK, MorphBench PR #5)
   --home-pose MODE    zero or manipulable (default: zero for joint, manipulable for cartesian)
-  --method NAME       One of: manimorph manimorph_all_nodes modumorph metamorph manimorph_rodri
+  --method NAME       Any configs/morphbench/<NAME>.yaml (default: the five architectures above)
   --seed SEED         One of: 1409 2008 3296
   --run-id ID         Campaign identifier (default: morphbench-<task>_<utc>_<commit>)
   --account NAME      Slurm account (default: def-gberseth)
@@ -138,8 +138,8 @@ MANIFEST="logs/submissions/${RUN_ID}.tsv"
 SBATCH_RESOURCES=(--account "$ACCOUNT" --cpus-per-task "$CPUS" --mem "$MEM" --time "$TIME")
 [ "$GRES" != "none" ] && SBATCH_RESOURCES+=(--gres "$GRES")
 
+[ -n "$FILTER_METHOD" ] && METHODS=("$FILTER_METHOD")
 for method in "${METHODS[@]}"; do
-    [ -n "$FILTER_METHOD" ] && [ "$method" != "$FILTER_METHOD" ] && continue
     for seed in "${SEEDS[@]}"; do
         [ -n "$FILTER_SEED" ] && [ "$seed" != "$FILTER_SEED" ] && continue
         [ "$SMOKE" = true ] && [ -z "$FILTER_SEED" ] && [ "$seed" != "${SEEDS[0]}" ] && continue
