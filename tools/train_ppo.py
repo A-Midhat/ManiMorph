@@ -24,12 +24,25 @@ from metamorph.utils import sweep as swu
 def set_cfg_options():
     calculate_max_iters()
     maybe_infer_morphs()
+    pair_morphbench_tasks()
     if cfg.ENV_NAME == "Robosuite-v0":
         calculate_max_limbs_joints_robosuite() 
     else:
         # modular/unimal  
         calculate_max_limbs_joints()
     
+def pair_morphbench_tasks():
+    """Pairs every training morphology with every MORPHBENCH.TASKS entry, one controller for all."""
+    tasks = list(cfg.MORPHBENCH.TASKS)
+    if not tasks:
+        return
+    morphs = list(dict.fromkeys(cfg.ROBOSUITE.TRAINING_MORPHOLOGIES))
+    controller = cfg.ROBOSUITE.CONTROLLERS[0]
+    cfg.ROBOSUITE.TRAINING_MORPHOLOGIES = [m for _ in tasks for m in morphs]
+    cfg.ROBOSUITE.ENV_NAMES = [t for t in tasks for _ in morphs]
+    cfg.ROBOSUITE.CONTROLLERS = [controller] * len(cfg.ROBOSUITE.ENV_NAMES)
+
+
 def calculate_max_limbs_joints_robosuite():
     """
     Calculate max limbs and joints for robosuite, and updates cfg

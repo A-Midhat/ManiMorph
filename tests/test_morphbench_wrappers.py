@@ -9,7 +9,7 @@ pytestmark = pytest.mark.skipif(
     not os.environ.get("MORPHBENCH_ROOT"), reason="MORPHBENCH_ROOT not set"
 )
 
-CONFIG = "configs/morphbench/manimorph_reach.yaml"
+CONFIG = "configs/morphbench/manimorph.yaml"
 # One morphology per joint count present in MorphBench (4, 5, 6 active joints).
 MORPHS = {"morph_001": 4, "morph_003": 5, "morph_013": 6}
 

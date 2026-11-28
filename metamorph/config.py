@@ -117,6 +117,8 @@ _C.MORPHBENCH.MORPH_DIR = "models/morphbench20/morphologies"
 _C.MORPHBENCH.TARGET_SAMPLING = "kinematic_sampling"
 # Morphologies excluded from training, evaluated zero-shot.
 _C.MORPHBENCH.HELDOUT_MORPHOLOGIES = []
+# MorphBench tasks paired with every TRAINING_MORPHOLOGIES entry; several make a multi-task run.
+_C.MORPHBENCH.TASKS = []
 
 _C.ROBOSUITE.OBJECTS = CN()
 _C.ROBOSUITE.OBJECTS.CUBE_SCALE = 1.0 # FOR CUSTOM ENV

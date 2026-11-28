@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# Submit the MorphBench reach matrix: methods x seeds, one Slurm job each.
+# Submit a MorphBench task matrix: methods x seeds, one Slurm job each.
 # Resources must be given explicitly; size them from sacct on a smoke job.
 
 set -euo pipefail
@@ -15,6 +15,7 @@ DRY_RUN=false
 SMOKE=false
 FILTER_METHOD=""
 FILTER_SEED=""
+TASK="reach"
 RUN_ID=""
 ACCOUNT="def-gberseth"
 GRES=""
@@ -31,9 +32,11 @@ Usage: bash scripts/cluster/launch_morphbench.sh --gres G --cpus N --mem M --tim
   --cpus N            CPUs per job (32 env workers run 2 per CPU at 16)
   --mem SIZE          Memory per job (e.g. 8G)
   --time D-HH:MM:SS   Walltime per job
+  --task NAMES        Comma-separated MorphBench tasks: reach (default);
+                      several train one multi-task policy
   --method NAME       One of: manimorph modumorph metamorph manimorph_rodri
   --seed SEED         One of: 1409 2008 3296
-  --run-id ID         Campaign identifier (default: morphbench_<utc>_<commit>)
+  --run-id ID         Campaign identifier (default: morphbench-<task>_<utc>_<commit>)
   --account NAME      Slurm account (default: def-gberseth)
   --wandb-mode MODE   offline (default) or disabled
   --smoke             Tiny training budget, first seed only
@@ -49,6 +52,7 @@ while [ $# -gt 0 ]; do
         --cpus) CPUS=$2; shift 2 ;;
         --mem) MEM=$2; shift 2 ;;
         --time) TIME=$2; shift 2 ;;
+        --task) TASK=$2; shift 2 ;;
         --method) FILTER_METHOD=$2; shift 2 ;;
         --seed) FILTER_SEED=$2; shift 2 ;;
         --run-id) RUN_ID=$2; shift 2 ;;
@@ -68,13 +72,24 @@ for required in GRES CPUS MEM TIME; do
         exit 1
     fi
 done
-if [ -n "$FILTER_METHOD" ] && [ ! -f "configs/morphbench/${FILTER_METHOD}_reach.yaml" ]; then
+TASK_NAMES=()
+IFS=, read -r -a TASK_LABELS <<< "$TASK"
+for label in "${TASK_LABELS[@]}"; do
+    case "$label" in
+        reach) TASK_NAMES+=(MorphBenchReach) ;;
+        *) echo "Unknown task: $label" >&2; exit 1 ;;
+    esac
+done
+# sbatch --export splits on commas, so task names travel joined by "+".
+TASK_NAMES_JOINED=$(IFS=+; echo "${TASK_NAMES[*]}")
+TASK_LABEL=${TASK//,/-}
+if [ -n "$FILTER_METHOD" ] && [ ! -f "configs/morphbench/${FILTER_METHOD}.yaml" ]; then
     echo "Unknown method: $FILTER_METHOD" >&2
     exit 1
 fi
 
 COMMIT=$(git rev-parse HEAD)
-RUN_ID=${RUN_ID:-morphbench$([ "$SMOKE" = true ] && echo -smoke)_$(date -u +%Y%m%dT%H%M%SZ)_$(git rev-parse --short=10 HEAD)}
+RUN_ID=${RUN_ID:-morphbench-${TASK_LABEL}$([ "$SMOKE" = true ] && echo -smoke)_$(date -u +%Y%m%dT%H%M%SZ)_$(git rev-parse --short=10 HEAD)}
 if ! [[ "$RUN_ID" =~ ^[A-Za-z0-9._-]+$ ]]; then
     echo "Run ID may contain only letters, numbers, dot, underscore and hyphen" >&2
     exit 1
@@ -105,9 +120,9 @@ for method in "${METHODS[@]}"; do
     for seed in "${SEEDS[@]}"; do
         [ -n "$FILTER_SEED" ] && [ "$seed" != "$FILTER_SEED" ] && continue
         [ "$SMOKE" = true ] && [ -z "$FILTER_SEED" ] && [ "$seed" != "${SEEDS[0]}" ] && continue
-        config="configs/morphbench/${method}_reach.yaml"
-        cmd=(sbatch --parsable "${SBATCH_RESOURCES[@]}" --job-name "mb-${method}-s${seed}"
-             --export "ALL,MANIMORPH_REPO_ROOT=$REPO_ROOT,EXPECTED_GIT_COMMIT=$COMMIT,MANIMORPH_SMOKE=$([ "$SMOKE" = true ] && echo 1 || echo 0),WANDB_MODE_REQUEST=$WANDB_MODE_REQUEST,MANIMORPH_TRAIN_OPTS=${MANIMORPH_TRAIN_OPTS:-}"
+        config="configs/morphbench/${method}.yaml"
+        cmd=(sbatch --parsable "${SBATCH_RESOURCES[@]}" --job-name "mb-${TASK_LABEL}-${method}-s${seed}"
+             --export "ALL,MANIMORPH_REPO_ROOT=$REPO_ROOT,EXPECTED_GIT_COMMIT=$COMMIT,MANIMORPH_TASK=$TASK_LABEL,MANIMORPH_TASKS=$TASK_NAMES_JOINED,MANIMORPH_SMOKE=$([ "$SMOKE" = true ] && echo 1 || echo 0),WANDB_MODE_REQUEST=$WANDB_MODE_REQUEST,MANIMORPH_TRAIN_OPTS=${MANIMORPH_TRAIN_OPTS:-}"
              scripts/cluster/submit_morphbench_job.sh "$config" "$seed" "$RUN_ID")
         if [ "$DRY_RUN" = true ]; then
             echo "${cmd[*]}"
