@@ -18,9 +18,11 @@ MORPHS = {"morph_001": 4, "morph_003": 5, "morph_013": 6}
 def morphbench_cfg():
     from metamorph.config import cfg
 
+    saved = cfg.clone()
     cfg.merge_from_file(CONFIG)
     cfg.MORPHBENCH.ROOT = os.environ["MORPHBENCH_ROOT"]
-    return cfg
+    yield cfg
+    cfg.merge_from_other_cfg(saved)
 
 
 @pytest.mark.parametrize("morph", MORPHS)
