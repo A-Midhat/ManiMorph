@@ -103,7 +103,10 @@ fi
 
 mkdir -p logs/submissions
 MANIFEST="logs/submissions/${RUN_ID}.tsv"
-[ "$DRY_RUN" = false ] && printf 'job_id\trun_id\tmethod\tseed\tgres\tcpus\tmem\ttime\n' > "$MANIFEST"
+# Per-method launches of one run share a manifest, so write the header only once.
+if [ "$DRY_RUN" = false ] && [ ! -e "$MANIFEST" ]; then
+    printf 'job_id\trun_id\tmethod\tseed\tgres\tcpus\tmem\ttime\n' > "$MANIFEST"
+fi
 
 SBATCH_RESOURCES=(--account "$ACCOUNT" --cpus-per-task "$CPUS" --mem "$MEM" --time "$TIME")
 [ "$GRES" != "none" ] && SBATCH_RESOURCES+=(--gres "$GRES")
