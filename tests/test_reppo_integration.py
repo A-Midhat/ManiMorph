@@ -128,3 +128,28 @@ def test_actor_step_moves_only_the_actor_and_the_multipliers(built):
     assert all(torch.equal(a, b) for a, b in zip(critic_before, trainer.critic_params))
     assert all(p.grad is None or p.grad.abs().sum() == 0 for p in trainer.critic_params)
     assert any(not torch.equal(a, b) for a, b in zip(actor_before, ac.mu_net.parameters()))
+
+
+def test_log_std_bound_is_smooth_and_starts_at_one(built):
+    cfg, _, ac, _ = built
+    raw = torch.tensor([-50.0, 0.0, 50.0], requires_grad=True)
+    log_std = ac._bound_log_std(raw)
+    assert log_std[1].item() == pytest.approx(0.0, abs=1e-6)
+    assert cfg.REPPO.LOG_STD_MIN <= log_std.min() and log_std.max() <= cfg.REPPO.LOG_STD_MAX
+    log_std.sum().backward()
+    assert (raw.grad[1] > 0).item()
+
+
+def test_observation_spikes_are_clipped_for_actor_and_critic(built):
+    _, _, ac, obs = built
+    from metamorph.algos.ppo.model import _unpack_node_obs
+
+    clip = ac.obs_clip
+    spiked, at_clip = (_unpack_node_obs(obs) for _ in range(2))
+    spiked[0][0, :, 0] = 300.0
+    at_clip[0][0, :, 0] = clip
+    pi_s, _ = ac.policy(None, unpacked=spiked)
+    pi_c, _ = ac.policy(None, unpacked=at_clip)
+    assert torch.allclose(pi_s.dist.mean, pi_c.dist.mean) and torch.allclose(pi_s.dist.stddev, pi_c.dist.stddev)
+    act = torch.zeros_like(pi_s.dist.mean)
+    assert torch.allclose(ac.q(spiked, act)[0], ac.q(at_clip, act)[0])

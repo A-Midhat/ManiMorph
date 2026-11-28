@@ -1231,6 +1231,12 @@ class ActorCriticReppo(nn.Module):
         self.node_out_dim = cfg.MODEL.TRANSFORMER.DECODER_OUT_DIM
         self.log_std_min = args.LOG_STD_MIN
         self.log_std_max = args.LOG_STD_MAX
+        self.log_std_squash = args.LOG_STD_SQUASH
+        if self.log_std_squash and not self.log_std_min < 0.0 < self.log_std_max:
+            raise ValueError("REPPO.LOG_STD_SQUASH needs LOG_STD_MIN < 0 < LOG_STD_MAX")
+        # Shift so a zero network output still gives log-std 0 (std 1) at init.
+        self.log_std_shift = math.atanh(-(self.log_std_min + self.log_std_max) / (self.log_std_max - self.log_std_min))
+        self.obs_clip = args.OBS_CLIP
         self.mu_net = TransformerModel(obs_space, 2 * self.node_out_dim)
         self.critic = ReppoCritic(obs_space, self.node_out_dim)
         self.log_alpha = nn.Parameter(torch.tensor(math.log(args.ENT_START)))
@@ -1257,14 +1263,28 @@ class ActorCriticReppo(nn.Module):
         """
         if unpacked is None:
             unpacked = _unpack_node_obs(obs)
-        obs_nodes, obs_mask, act_mask, obs_context, obs_env, obs_cm_mask, morphology_info = unpacked
+        obs_nodes, obs_mask, act_mask, obs_context, obs_env, obs_cm_mask, morphology_info = self._clip(unpacked)
         out, _, _ = (mu_net or self.mu_net)(obs_nodes, obs_mask, obs_env, obs_cm_mask, obs_context,
                                 morphology_info, unimal_ids=unimal_ids)
         raw = out.view(out.shape[0], self.seq_len, 2 * self.node_out_dim)
         mean = raw[..., :self.node_out_dim].reshape(out.shape[0], -1)
-        log_std = raw[..., self.node_out_dim:].reshape(out.shape[0], -1)
-        log_std = log_std.clamp(self.log_std_min, self.log_std_max)
+        log_std = self._bound_log_std(raw[..., self.node_out_dim:]).reshape(out.shape[0], -1)
         return TanhGaussian(mean, log_std.exp()), unpacked
+
+    def _bound_log_std(self, raw):
+        if self.log_std_squash:
+            squashed = torch.tanh(raw + self.log_std_shift)
+            return self.log_std_min + 0.5 * (self.log_std_max - self.log_std_min) * (squashed + 1.0)
+        return raw.clamp(self.log_std_min, self.log_std_max)
+
+    def _clip(self, unpacked):
+        """Clip node and object observations, which spike on rare contact or instability steps."""
+        if not self.obs_clip:
+            return unpacked
+        obs_nodes, obs_mask, act_mask, obs_context, obs_env, obs_cm_mask, morphology_info = unpacked
+        c = self.obs_clip
+        obs_env = {k: v.clamp(-c, c) if k == "object-state" else v for k, v in obs_env.items()}
+        return (obs_nodes.clamp(-c, c), obs_mask, act_mask, obs_context, obs_env, obs_cm_mask, morphology_info)
 
     @staticmethod
     def masked_log_prob(pi, u, act_mask):
@@ -1273,7 +1293,7 @@ class ActorCriticReppo(nn.Module):
         return logp, (~act_mask).float().sum(-1)
 
     def q(self, unpacked, act, unimal_ids=None):
-        return self.critic(unpacked, act, unimal_ids=unimal_ids)
+        return self.critic(self._clip(unpacked), act, unimal_ids=unimal_ids)
 
     @torch.no_grad()
     def act(self, obs, unimal_ids=None, deterministic=False):

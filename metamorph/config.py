@@ -880,8 +880,13 @@ _C.REPPO.ENT_START = 0.01
 _C.REPPO.ENT_TARGET_MULT = 0.5
 _C.REPPO.UPDATE_ENTROPY_DUAL = True
 _C.REPPO.UPDATE_KL_DUAL = True
-_C.REPPO.LOG_STD_MIN = -10.0
+# log-std is tanh-squashed into [LOG_STD_MIN, LOG_STD_MAX] so its gradient never vanishes;
+# False falls back to a hard clamp.
+_C.REPPO.LOG_STD_SQUASH = True
+_C.REPPO.LOG_STD_MIN = -5.0
 _C.REPPO.LOG_STD_MAX = 2.0
+# Node and object observations are clipped to +-OBS_CLIP before the actor and critic; 0 disables.
+_C.REPPO.OBS_CLIP = 10.0
 _C.REPPO.LR_SCHEDULE = False
 
 
