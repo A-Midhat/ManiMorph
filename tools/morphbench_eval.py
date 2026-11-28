@@ -22,6 +22,9 @@ FIELDS = [
     "success_rate",
     "mean_final_distance_m",
     "mean_return",
+    "box_scale",
+    "box_density_scale",
+    "box_friction_scale",
 ]
 
 
@@ -47,6 +50,18 @@ def parse_args() -> argparse.Namespace:
         "--stochastic",
         action="store_true",
         help="Sample actions instead of using the mean",
+    )
+    parser.add_argument(
+        "--tasks", nargs="*", help="Evaluate only these trained tasks (default: all)"
+    )
+    parser.add_argument(
+        "--box_scale", default=1.0, type=float, help="Push box size scale (keeps density)"
+    )
+    parser.add_argument(
+        "--box_density_scale", default=1.0, type=float, help="Push box density scale"
+    )
+    parser.add_argument(
+        "--box_friction_scale", default=1.0, type=float, help="Push box friction scale"
     )
     parser.add_argument(
         "--out", required=True, type=Path, help="CSV file for per-morphology metrics"
@@ -106,11 +121,17 @@ def main() -> None:
     cfg.VECENV.TYPE = "SubprocVecEnv" if args.num_envs > 1 else "DummyVecEnv"
     # The model reads its rollout batch size from PPO.NUM_ENVS.
     cfg.PPO.NUM_ENVS = args.num_envs
+    cfg.MORPHBENCH.BOX_SCALE = args.box_scale
+    cfg.MORPHBENCH.BOX_DENSITY_SCALE = args.box_density_scale
+    cfg.MORPHBENCH.BOX_FRICTION_SCALE = args.box_friction_scale
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
 
     train_morphs = list(dict.fromkeys(cfg.ROBOSUITE.TRAINING_MORPHOLOGIES))
     tasks = sorted(set(cfg.ROBOSUITE.ENV_NAMES))
+    unknown = set(args.tasks or []) - set(tasks)
+    if unknown:
+        raise SystemExit(f"Run was not trained on {sorted(unknown)}; trained tasks: {tasks}")
     splits = [(m, "train") for m in train_morphs]
     splits += [(m, "heldout") for m in cfg.MORPHBENCH.HELDOUT_MORPHOLOGIES]
 
@@ -120,12 +141,17 @@ def main() -> None:
         writer = csv.DictWriter(f, fieldnames=FIELDS)
         writer.writeheader()
         for task_idx, task in enumerate(tasks):
+            if args.tasks and task not in args.tasks:
+                continue
             for morph, split in splits:
                 row = {
                     "task": task,
                     "morph": morph,
                     "split": split,
                     **evaluate_morph(agent, ob_rms, task, task_idx, morph, args),
+                    "box_scale": args.box_scale,
+                    "box_density_scale": args.box_density_scale,
+                    "box_friction_scale": args.box_friction_scale,
                 }
                 writer.writerow(row)
                 f.flush()

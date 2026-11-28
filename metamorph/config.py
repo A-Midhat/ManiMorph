@@ -124,6 +124,10 @@ _C.MORPHBENCH.TASKS = []
 _C.MORPHBENCH.HOME_POSE = "zero"
 # Per-task, per-arm home poses written by tools/morphbench_home_poses.py (repo-relative).
 _C.MORPHBENCH.HOME_POSES_FILE = "configs/morphbench/home_poses.json"
+# Push box scales for object-generalisation evals; size scaling keeps density, so mass grows with volume.
+_C.MORPHBENCH.BOX_SCALE = 1.0
+_C.MORPHBENCH.BOX_DENSITY_SCALE = 1.0
+_C.MORPHBENCH.BOX_FRICTION_SCALE = 1.0
 
 _C.ROBOSUITE.OBJECTS = CN()
 _C.ROBOSUITE.OBJECTS.CUBE_SCALE = 1.0 # FOR CUSTOM ENV

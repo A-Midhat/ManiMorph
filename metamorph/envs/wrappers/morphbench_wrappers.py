@@ -207,6 +207,8 @@ def build_lynx_config(task: str, morph: str):
     lynx_cfg.DomainRand.enable = False
     for key, value in TASKS[task]["train_overrides"].items():
         lynx_cfg.TrainConfig[key] = value
+    if task == "MorphBenchPush":
+        _scale_push_box(lynx_cfg.MorphConfig.push_dict)
     if not TASKS[task]["reach_fixes"]:
         return lynx_cfg
     # Kinematic targets are sampled after construction (see _sample_reachable_targets).
@@ -220,6 +222,15 @@ def build_lynx_config(task: str, morph: str):
     num_joints = int(lynx_cfg.MorphConfig.robot_description_dict.num_joints)
     lynx_cfg.RLConfig.JOINT_LIMITS = list(lynx_cfg.RLConfig.JOINT_LIMITS)[:num_joints]
     return lynx_cfg
+
+
+def _scale_push_box(push) -> None:
+    """Applies MORPHBENCH.BOX_* scales to the push_dict of a MorphBench push config."""
+    size = cfg.MORPHBENCH.BOX_SCALE
+    for axis in ("x", "y", "z"):
+        push[f"box_half_{axis}"] = float(push[f"box_half_{axis}"]) * size
+    push.box_mass = float(push.box_mass) * size**3 * cfg.MORPHBENCH.BOX_DENSITY_SCALE
+    push.box_friction = float(push.box_friction) * cfg.MORPHBENCH.BOX_FRICTION_SCALE
 
 
 class _AttrDict(dict):
@@ -276,7 +287,8 @@ def _lynx_rng():
 
 
 def get_lynx_env(task: str, morph: str):
-    key = (task, morph)
+    box = (cfg.MORPHBENCH.BOX_SCALE, cfg.MORPHBENCH.BOX_DENSITY_SCALE, cfg.MORPHBENCH.BOX_FRICTION_SCALE)
+    key = (task, morph, box if task == "MorphBenchPush" else None)
     if key not in _LYNX_ENV_CACHE:
         from omegaconf import OmegaConf  # MorphBench-only dependency
 

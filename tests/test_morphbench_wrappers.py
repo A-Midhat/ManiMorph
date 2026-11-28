@@ -62,7 +62,7 @@ def test_reachable_targets_match_morphbench_constructor():
     with contextlib.chdir(mw.morphbench_root()):
         reference = mw._import_lynx_env_class("MorphBenchReach")(lynx_cfg)
     mw.seed_lynx_rng(0)
-    mw._LYNX_ENV_CACHE.pop(("MorphBenchReach", "morph_001"), None)
+    mw._LYNX_ENV_CACHE.clear()
     adapted = mw.get_lynx_env("MorphBenchReach", "morph_001")
     np.testing.assert_array_equal(
         reference.kinematic_reachable_points, adapted.kinematic_reachable_points
@@ -92,7 +92,7 @@ def test_push_object_node_carries_box_position():
 
     env = _build_inner_robosuite_stack({"env_name": "MorphBenchPush", "robot_names": ["morph_013"]})
     obs = env.reset()
-    lynx = mw._LYNX_ENV_CACHE[("MorphBenchPush", "morph_013")]
+    lynx = mw.get_lynx_env("MorphBenchPush", "morph_013")
     box_pos = lynx.data.xpos[lynx._box_body_id] - lynx.body_pos
     object_node = obs["proprioceptive"].reshape(cfg.MODEL.MAX_LIMBS, -1)[-1]
     np.testing.assert_allclose(object_node[:3], box_pos, atol=1e-5)
@@ -138,6 +138,33 @@ def test_push_object_node_context_has_box_size():
     obs = env.reset()
     object_context = obs["context"].reshape(cfg.MODEL.MAX_LIMBS, -1)[-1]
     np.testing.assert_allclose(object_context[7:10], [0.2, 0.2, 0.2], atol=1e-6)
+
+
+def test_push_box_scales_reach_the_sim_and_object_node(morphbench_cfg):
+    import mujoco
+
+    from metamorph.algos.ppo.envs import _build_inner_robosuite_stack
+    from metamorph.envs.wrappers.morphbench_wrappers import get_lynx_env
+
+    saved = morphbench_cfg.clone()
+    morphbench_cfg.MORPHBENCH.BOX_SCALE = 1.5
+    morphbench_cfg.MORPHBENCH.BOX_DENSITY_SCALE = 2.0
+    morphbench_cfg.MORPHBENCH.BOX_FRICTION_SCALE = 3.0
+    try:
+        env = _build_inner_robosuite_stack({"env_name": "MorphBenchPush", "robot_names": ["morph_013"]})
+        obs = env.reset()
+        lynx = get_lynx_env("MorphBenchPush", "morph_013")
+    finally:
+        morphbench_cfg.merge_from_other_cfg(saved)
+    model = lynx.model
+    geom = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "push_box_geom")
+    np.testing.assert_allclose(model.geom_size[geom], [0.15, 0.15, 0.15])
+    assert model.geom_friction[geom][0] == pytest.approx(0.3)
+    # Nominal 0.2 kg box: 1.5^3 volume at twice the density.
+    geom_mass = model.body_mass[model.geom_bodyid[geom]]
+    assert geom_mass == pytest.approx(0.2 * 1.5**3 * 2.0, rel=0.1)
+    object_context = obs["context"].reshape(morphbench_cfg.MODEL.MAX_LIMBS, -1)[-1]
+    np.testing.assert_allclose(object_context[7:10], [0.3, 0.3, 0.3], atol=1e-6)
 
 
 def test_wipe_resets_home_after_motion_and_tracks_remaining_markers():

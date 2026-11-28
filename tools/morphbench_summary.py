@@ -1,6 +1,6 @@
-"""Summarise <campaign>/<label>/<method>/seed_*/eval.csv into per-task, per-method train/held-out success.
+"""Summarise <campaign>/<label>/<method>/seed_*/<eval csv> into per-task, per-method train/held-out success.
 
-Usage: python tools/morphbench_summary.py <campaign_dir> [--out summary.csv]
+Usage: python tools/morphbench_summary.py <campaign_dir> [--eval-glob "eval_q3/*.csv"] [--out summary.csv]
 """
 
 import argparse
@@ -11,25 +11,37 @@ from pathlib import Path
 import numpy as np
 
 METRICS = ("success_rate", "mean_final_distance_m")
+BOX_SCALES = ("box_scale", "box_density_scale", "box_friction_scale")
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("campaign_dir", type=Path, help="Run directory of one campaign")
+    parser.add_argument(
+        "--eval-glob", default="eval.csv", help="Eval CSVs inside each seed directory"
+    )
     parser.add_argument("--out", type=Path, help="Optional CSV for the summary table")
     return parser.parse_args()
 
 
-def seed_means(campaign_dir: Path) -> dict:
-    """Mean of each metric over morphologies per (task, method, split, seed); old single-task CSVs use the run label."""
+def task_key(label: str, row: dict) -> str:
+    """Run label, task and any non-nominal box scales; old single-task CSVs have only the label."""
+    key = f"{label}:{row['task']}" if row.get("task") else label
+    scales = [float(row.get(s) or 1.0) for s in BOX_SCALES]
+    if scales != [1.0, 1.0, 1.0]:
+        key += ":box{:g}/density{:g}/friction{:g}".format(*scales)
+    return key
+
+
+def seed_means(campaign_dir: Path, eval_glob: str) -> dict:
+    """Mean of each metric over morphologies per (task, method, split, seed)."""
     means = {}
-    for path in sorted(campaign_dir.glob("*/*/seed_*/eval.csv")):
-        label, method, seed = path.parts[-4], path.parts[-3], path.parts[-2]
-        rows = list(csv.DictReader(path.open()))
+    for path in sorted(campaign_dir.glob(f"*/*/seed_*/{eval_glob}")):
+        seed_dir = next(p for p in path.parents if p.name.startswith("seed_"))
+        label, method, seed = seed_dir.parts[-3], seed_dir.parts[-2], seed_dir.name
         groups = defaultdict(list)
-        for r in rows:
-            task = f"{label}:{r['task']}" if r.get("task") else label
-            groups[(task, r["split"])].append(r)
+        for r in csv.DictReader(path.open()):
+            groups[(task_key(label, r), r["split"])].append(r)
         for (task, split), group in sorted(groups.items()):
             means[(task, method, split, seed)] = {
                 m: float(np.mean([float(r[m]) for r in group])) for m in METRICS
@@ -54,12 +66,12 @@ def summarise(means: dict) -> list:
 
 def main() -> None:
     args = parse_args()
-    rows = summarise(seed_means(args.campaign_dir))
+    rows = summarise(seed_means(args.campaign_dir, args.eval_glob))
     if not rows:
-        raise SystemExit(f"No eval.csv files under {args.campaign_dir}")
+        raise SystemExit(f"No {args.eval_glob} files under {args.campaign_dir}")
     for r in rows:
         print(
-            f"{r['task']:28s} {r['method']:16s} {r['split']:8s} n={r['seeds']} "
+            f"{r['task']:52s} {r['method']:16s} {r['split']:8s} n={r['seeds']} "
             f"success {r['success_rate_mean']:.3f} ± {r['success_rate_std']:.3f}  "
             f"final dist {r['mean_final_distance_m_mean']:.3f} m"
         )
