@@ -22,6 +22,7 @@ CPUS=""
 MEM=""
 TIME=""
 WANDB_MODE_REQUEST="offline"
+SEGMENTS=1
 
 usage() {
     cat <<'EOF'
@@ -36,6 +37,7 @@ Usage: bash scripts/cluster/launch_morphbench.sh --gres G --cpus N --mem M --tim
   --run-id ID         Campaign identifier (default: morphbench_<utc>_<commit>)
   --account NAME      Slurm account (default: def-gberseth)
   --wandb-mode MODE   offline (default) or disabled
+  --segments N        Chain N resumable jobs per run (default 1: one job, no resume)
   --smoke             Tiny training budget, first seed only
   --dry-run           Print the jobs without submitting
 
@@ -54,6 +56,7 @@ while [ $# -gt 0 ]; do
         --run-id) RUN_ID=$2; shift 2 ;;
         --account) ACCOUNT=$2; shift 2 ;;
         --wandb-mode) WANDB_MODE_REQUEST=$2; shift 2 ;;
+        --segments) SEGMENTS=$2; shift 2 ;;
         --smoke) SMOKE=true; shift ;;
         --dry-run) DRY_RUN=true; shift ;;
         -h|--help) usage; exit 0 ;;
@@ -68,6 +71,11 @@ for required in GRES CPUS MEM TIME; do
         exit 1
     fi
 done
+if ! [[ "$SEGMENTS" =~ ^[1-9][0-9]*$ ]]; then
+    echo "--segments must be a positive integer" >&2
+    exit 1
+fi
+RESUME=$([ "$SEGMENTS" -gt 1 ] && echo 1 || echo 0)
 if [ -n "$FILTER_METHOD" ] && [ ! -f "configs/morphbench/${FILTER_METHOD}_reach.yaml" ]; then
     echo "Unknown method: $FILTER_METHOD" >&2
     exit 1
@@ -106,16 +114,23 @@ for method in "${METHODS[@]}"; do
         [ -n "$FILTER_SEED" ] && [ "$seed" != "$FILTER_SEED" ] && continue
         [ "$SMOKE" = true ] && [ -z "$FILTER_SEED" ] && [ "$seed" != "${SEEDS[0]}" ] && continue
         config="configs/morphbench/${method}_reach.yaml"
-        cmd=(sbatch --parsable "${SBATCH_RESOURCES[@]}" --job-name "mb-${method}-s${seed}"
-             --export "ALL,MANIMORPH_REPO_ROOT=$REPO_ROOT,EXPECTED_GIT_COMMIT=$COMMIT,MANIMORPH_SMOKE=$([ "$SMOKE" = true ] && echo 1 || echo 0),WANDB_MODE_REQUEST=$WANDB_MODE_REQUEST,MANIMORPH_TRAIN_OPTS=${MANIMORPH_TRAIN_OPTS:-}"
-             scripts/cluster/submit_morphbench_job.sh "$config" "$seed" "$RUN_ID")
-        if [ "$DRY_RUN" = true ]; then
-            echo "${cmd[*]}"
-        else
-            job_id=$("${cmd[@]}")
-            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$job_id" "$RUN_ID" "$method" "$seed" "$GRES" "$CPUS" "$MEM" "$TIME" >> "$MANIFEST"
-            echo "Submitted $job_id: $method seed $seed"
-        fi
+        prev=""
+        for segment in $(seq 1 "$SEGMENTS"); do
+            cmd=(sbatch --parsable "${SBATCH_RESOURCES[@]}" --job-name "mb-${method}-s${seed}")
+            # Each segment starts after the previous one ends, however it ended.
+            [ -n "$prev" ] && cmd+=(--dependency "afterany:$prev")
+            cmd+=(--export "ALL,MANIMORPH_REPO_ROOT=$REPO_ROOT,EXPECTED_GIT_COMMIT=$COMMIT,MANIMORPH_SMOKE=$([ "$SMOKE" = true ] && echo 1 || echo 0),MANIMORPH_RESUME=$RESUME,WANDB_MODE_REQUEST=$WANDB_MODE_REQUEST,MANIMORPH_TRAIN_OPTS=${MANIMORPH_TRAIN_OPTS:-}"
+                  scripts/cluster/submit_morphbench_job.sh "$config" "$seed" "$RUN_ID")
+            if [ "$DRY_RUN" = true ]; then
+                echo "${cmd[*]}"
+                prev="DRYRUN"
+            else
+                job_id=$("${cmd[@]}")
+                printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$job_id" "$RUN_ID" "$method" "$seed" "$GRES" "$CPUS" "$MEM" "$TIME" >> "$MANIFEST"
+                echo "Submitted $job_id: $method seed $seed segment $segment/$SEGMENTS"
+                prev=$job_id
+            fi
+        done
     done
 done
 echo "Run ID: $RUN_ID"

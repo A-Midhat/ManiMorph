@@ -3,6 +3,7 @@
 #SBATCH --job-name=manimorph-morphbench
 #SBATCH --output=logs/%x-%j.out
 #SBATCH --error=logs/%x-%j.err
+#SBATCH --signal=B:TERM@1800
 
 # Train one method/seed on MorphBench reach, then evaluate the final checkpoint
 # on every training and held-out morphology. Submit through
@@ -38,22 +39,44 @@ if ! git diff --quiet || ! git diff --cached --quiet; then
 fi
 
 OUT_DIR="${MANIMORPH_OUTPUT_ROOT:-$SCRATCH/manimorph-runs}/$RUN_ID/reach/$METHOD/seed_$SEED"
-if [ -e "$OUT_DIR" ]; then
+# MANIMORPH_RESUME=1: the run may continue across jobs. A later job reuses OUT_DIR and
+# starts from OUT_DIR/resume.pt; the trainer saves it periodically and on the TERM that
+# Slurm sends 30 min before the time limit (--signal above), then exits 3 = paused.
+RESUME_MODE=${MANIMORPH_RESUME:-0}
+if [ "$RESUME_MODE" = "1" ] && [ -e "$OUT_DIR/COMPLETED" ]; then
+    echo "Run already completed: $OUT_DIR"
+    exit 0
+elif [ "$RESUME_MODE" != "1" ] && [ -e "$OUT_DIR" ]; then
     echo "Refusing to overwrite existing output: $OUT_DIR" >&2
     exit 1
 fi
 mkdir -p "$OUT_DIR"
+rm -f "$OUT_DIR/FAILED" "$OUT_DIR/PAUSED"
 
+RUN_PAUSED=0
+TRAIN_PID=""
 on_exit() {
     local rc=$?
     rm -f "$OUT_DIR/RUNNING"
-    if [ "$rc" -eq 0 ]; then touch "$OUT_DIR/COMPLETED"; else touch "$OUT_DIR/FAILED"; fi
+    if [ "$rc" -eq 0 ] && [ "$RUN_PAUSED" -eq 1 ]; then
+        touch "$OUT_DIR/PAUSED"
+    elif [ "$rc" -eq 0 ]; then
+        touch "$OUT_DIR/COMPLETED"
+    else
+        touch "$OUT_DIR/FAILED"
+    fi
     printf 'exit_code=%s\nfinished_utc=%s\n' "$rc" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$OUT_DIR/exit_status.txt"
 }
 trap on_exit EXIT
+# Hand Slurm's TERM to the trainer so it can save the resume file before stopping.
+on_term() {
+    if [ -n "$TRAIN_PID" ]; then kill -TERM "$TRAIN_PID" 2>/dev/null || true; fi
+}
+trap on_term TERM
 touch "$OUT_DIR/RUNNING"
 
 {
+    echo "--- segment"
     echo "run_id=$RUN_ID"
     echo "method=$METHOD"
     echo "seed=$SEED"
@@ -65,7 +88,7 @@ touch "$OUT_DIR/RUNNING"
     echo "hostname=$(hostname)"
     echo "slurm_job_id=${SLURM_JOB_ID:-unknown}"
     echo "started_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-} > "$OUT_DIR/provenance.env"
+} >> "$OUT_DIR/provenance.env"
 
 module load StdEnv/2023 python/3.11 gcc opencv mujoco/3.3.0
 source "$VENV_DIR/bin/activate"
@@ -104,14 +127,35 @@ EXTRA_OPTS+=("${TRAIN_OPTS[@]}")
 echo "train_opts=${MANIMORPH_TRAIN_OPTS:-}" >> "$OUT_DIR/provenance.env"
 DEVICE=cpu
 if nvidia-smi -L > "$OUT_DIR/gpu.txt" 2>&1; then DEVICE=cuda:0; fi
+if [ "$RESUME_MODE" = "1" ]; then EXTRA_OPTS+=(PPO.RESUME True); fi
 
+# The trainer runs as a child so the TERM trap can fire while it trains
+# (bash defers traps during a foreground command).
+set +e
 python -u tools/train_ppo.py \
     --cfg "$CONFIG_FILE" \
     RNG_SEED "$SEED" \
     OUT_DIR "$OUT_DIR" \
     DEVICE "$DEVICE" \
     MORPHBENCH.ROOT "$MORPHBENCH_ROOT" \
-    "${EXTRA_OPTS[@]}"
+    "${EXTRA_OPTS[@]}" &
+TRAIN_PID=$!
+wait "$TRAIN_PID"
+TRAIN_RC=$?
+while kill -0 "$TRAIN_PID" 2>/dev/null; do
+    # The trap interrupted wait; collect the trainer's real exit code.
+    wait "$TRAIN_PID"
+    TRAIN_RC=$?
+done
+set -e
+TRAIN_PID=""
+if [ "$TRAIN_RC" -eq 3 ] && [ "$RESUME_MODE" = "1" ]; then
+    RUN_PAUSED=1
+    echo "Paused: resume file written in $OUT_DIR"
+    exit 0
+elif [ "$TRAIN_RC" -ne 0 ]; then
+    exit "$TRAIN_RC"
+fi
 
 python -u tools/morphbench_eval.py \
     --run_dir "$OUT_DIR" \
