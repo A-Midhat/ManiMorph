@@ -32,7 +32,7 @@ Usage: bash scripts/cluster/launch_morphbench.sh --gres G --cpus N --mem M --tim
   --cpus N            CPUs per job (32 env workers run 2 per CPU at 16)
   --mem SIZE          Memory per job (e.g. 8G)
   --time D-HH:MM:SS   Walltime per job
-  --task NAMES        Comma-separated MorphBench tasks: reach (default), push;
+  --task NAMES        Comma-separated MorphBench tasks: reach (default), push, wipe;
                       several train one multi-task policy
   --method NAME       One of: manimorph modumorph metamorph manimorph_rodri
   --seed SEED         One of: 1409 2008 3296
@@ -78,6 +78,7 @@ for label in "${TASK_LABELS[@]}"; do
     case "$label" in
         reach) TASK_NAMES+=(MorphBenchReach) ;;
         push) TASK_NAMES+=(MorphBenchPush) ;;
+        wipe) TASK_NAMES+=(MorphBenchWipe) ;;
         *) echo "Unknown task: $label" >&2; exit 1 ;;
     esac
 done

@@ -1,6 +1,7 @@
 """MorphBench Lynx-arm tasks exposed through the RobosuiteEnvWrapper interface."""
 
 import contextlib
+import functools
 import os
 import sys
 from collections import OrderedDict
@@ -48,13 +49,32 @@ def _push_object_values(lynx, eef_pos: np.ndarray, task_obs: np.ndarray) -> dict
     }
 
 
+def _wipe_object_values(lynx, eef_pos: np.ndarray, task_obs: np.ndarray) -> dict:
+    """Unwiped-marker centroid from MorphBench's ``[marker_xyz, wiped] * N, prev_action`` task obs."""
+    markers = task_obs[: 4 * lynx.num_markers].reshape(lynx.num_markers, 4)
+    wiped = markers[:, 3] > 0.5
+    remaining = markers[~wiped, :3] if not wiped.all() else markers[:, :3]
+    centroid = remaining.mean(axis=0)
+    return {
+        "target_pos": centroid,
+        "eef_to_target_pos": centroid - eef_pos,
+        "proportion_wiped": np.array([wiped.mean()]),
+        "wipe_radius": np.array([lynx.WIPE_RADIUS]),
+    }
+
+
 # Per task:
 # - object_obs: canonical object keys that RobosuiteNodeCentricObservation parses, in
 #   ``object-state`` order. Push maps the box to the target slots (as the cube in Lift)
 #   and the goal to the secondary slots; eef_to_target_quat carries the goal orientation.
+#   Wipe fills the slots robosuite's Wipe uses (centroid of the remaining markers).
+# - distance_key: info key with the task distance; None means |eef_to_target_pos|.
 # - success_key: info key MorphBench sets on success; None means distance below threshold.
 # - reach_fixes: MorphBench reach indexes its flat obs as six joints and samples kinematic
 #   targets with six-row joint limits, so the adapter pads and trims for it.
+# - set_reset_pose: wipe drives the arm home at reset by stepping physics until every
+#   joint is within 2 deg, with no effective timeout, which can hang after an episode;
+#   the adapter sets the pose directly, as MorphBench's push reset does.
 # - train_overrides: TrainConfig replacements. Push follows MorphBench's IsaacLab task
 #   (100-step episodes, no collision terms); the MuJoCo collision check counts the box
 #   resting on the table and would end every episode at step 1.
@@ -68,6 +88,7 @@ TASKS = {
         "distance_key": "distance_to_target",
         "success_key": None,
         "reach_fixes": True,
+        "set_reset_pose": False,
         "train_overrides": {},
     },
     "MorphBenchPush": {
@@ -85,7 +106,25 @@ TASKS = {
         "distance_key": "dist_box_target",
         "success_key": "success",
         "reach_fixes": False,
+        "set_reset_pose": False,
         "train_overrides": {"collision_detection": False, "max_steps_per_episode": 100},
+    },
+    "MorphBenchWipe": {
+        "config": "configs/sim_wipe.yaml",
+        "module": "lynx.rl.wipe.env_sim",
+        "class": "LynxWipeSimPDEnv",
+        "object_obs": (
+            ("target_pos", 3),
+            ("eef_to_target_pos", 3),
+            ("proportion_wiped", 1),
+            ("wipe_radius", 1),
+        ),
+        "object_values": _wipe_object_values,
+        "distance_key": None,
+        "success_key": "success",
+        "reach_fixes": False,
+        "set_reset_pose": True,
+        "train_overrides": {},
     },
 }
 
@@ -237,6 +276,8 @@ def get_lynx_env(task: str, morph: str):
         # The sim robot assumes six motors and warns on every read of a shorter arm.
         robot = lynx_env.robot
         robot._motor_ids = robot._motor_ids[: lynx_env.num_joints]
+        if TASKS[task]["set_reset_pose"]:
+            robot._move_and_wait_admin = functools.partial(_set_joint_pose, robot)
         lynx_env.verbose_collisions = False
         if TASKS[task]["reach_fixes"] and cfg.MORPHBENCH.TARGET_SAMPLING == KINEMATIC:
             with _lynx_rng():
@@ -244,6 +285,15 @@ def get_lynx_env(task: str, morph: str):
         lynx_env.cfg = _to_attr_dict(OmegaConf.to_container(lynx_cfg, resolve=True))
         _LYNX_ENV_CACHE[key] = lynx_env
     return _LYNX_ENV_CACHE[key]
+
+
+def _set_joint_pose(robot, target_position_degrees) -> None:
+    """Places the arm at the target with zero velocity and matching actuator targets."""
+    target = np.radians(np.asarray(target_position_degrees, dtype=np.float64))
+    robot.data.qpos[robot._controlled_joint_qpos_ids] = target
+    robot.data.qvel[robot._controlled_joint_qvel_ids] = 0.0
+    robot.data.ctrl[: len(target)] = target
+    mujoco.mj_forward(robot.model, robot.data)
 
 
 def _robot_joint_ids(m: mujoco.MjModel) -> np.ndarray:
@@ -361,6 +411,10 @@ class MorphBenchEnvWrapper(RobosuiteEnvWrapper):
     def reset(self, **kwargs):
         seed = kwargs.pop("seed", None)
         with _lynx_rng():
+            # Wipe places markers with the env's gymnasium RNG; seeding it from the
+            # private stream keeps every task reproducible per worker.
+            if seed is None:
+                seed = int(np.random.randint(2**31 - 1))
             lynx_obs, _ = self.lynx.reset(seed=seed)
         self._elapsed_steps = 0
         return self._observation(lynx_obs)
@@ -372,7 +426,12 @@ class MorphBenchEnvWrapper(RobosuiteEnvWrapper):
         )
         self._elapsed_steps += 1
         done = bool(terminated or truncated)
-        distance = float(lynx_info[self._task["distance_key"]])
+        obs = self._observation(lynx_obs)
+        distance_key = self._task["distance_key"]
+        if distance_key is None:
+            distance = float(np.linalg.norm(obs["eef_to_target_pos"]))
+        else:
+            distance = float(lynx_info[distance_key])
         success_key = self._task["success_key"]
         if success_key is None:
             success = distance < self.lynx.distance_threshold
@@ -390,7 +449,7 @@ class MorphBenchEnvWrapper(RobosuiteEnvWrapper):
         if done:
             info.setdefault("episode", {})
             info["episode"]["success"] = success
-        return self._observation(lynx_obs), float(reward), done, info
+        return obs, float(reward), done, info
 
     def close(self):
         # The Lynx env is cached for reuse by the next episode in this worker.

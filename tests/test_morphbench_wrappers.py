@@ -38,7 +38,7 @@ def test_reward_distance_matches_observed_geometry(morph):
         assert info["distance_to_target"] == pytest.approx(expected, abs=1e-5)
 
 
-@pytest.mark.parametrize("task", ["MorphBenchReach", "MorphBenchPush"])
+@pytest.mark.parametrize("task", ["MorphBenchReach", "MorphBenchPush", "MorphBenchWipe"])
 @pytest.mark.parametrize("morph, num_joints", MORPHS.items())
 def test_node_graph_is_a_kinematic_chain(morph, num_joints, task):
     from metamorph.algos.ppo.envs import _build_inner_robosuite_stack
@@ -138,3 +138,23 @@ def test_push_object_node_context_has_box_size():
     obs = env.reset()
     object_context = obs["context"].reshape(cfg.MODEL.MAX_LIMBS, -1)[-1]
     np.testing.assert_allclose(object_context[7:10], [0.2, 0.2, 0.2], atol=1e-6)
+
+
+def test_wipe_resets_home_after_motion_and_tracks_remaining_markers():
+    from metamorph.envs.wrappers.morphbench_wrappers import MorphBenchEnvWrapper
+
+    env = MorphBenchEnvWrapper("MorphBenchWipe", ["morph_013"])
+    env.reset()
+    rng = np.random.default_rng(0)
+    for _ in range(40):
+        env.step(rng.uniform(-1, 1, env.action_space.shape))
+    obs = env.reset()
+    np.testing.assert_allclose(env.lynx.data.qpos[env._qvel_adr], 0.0, atol=1e-9)
+
+    lynx = env.lynx
+    markers = np.array([lynx.data.xpos[b] - lynx.body_pos for b in lynx._marker_body_ids])
+    np.testing.assert_allclose(obs["target_pos"], markers.mean(axis=0), atol=1e-5)
+    lynx._apply_wipe([0, 1])
+    obs = env._observation(lynx._get_observation())
+    np.testing.assert_allclose(obs["target_pos"], markers[2:].mean(axis=0), atol=1e-5)
+    assert obs["proportion_wiped"][0] == pytest.approx(2 / lynx.num_markers)
