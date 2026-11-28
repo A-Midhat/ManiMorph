@@ -1842,6 +1842,7 @@ class RobosuiteNodeCentricObservation(gym.ObservationWrapper):
         geom_map = {
             "Lift": "cube_g0",
             "Door": "Door_handle",
+            "MorphBenchPush": "push_box_geom",
             # No Wipe here
             # CUSTOM ENV 
             "LiftBall": "ball_g0",
@@ -1939,9 +1940,10 @@ class RobosuiteNodeCentricObservation(gym.ObservationWrapper):
             raise NotImplementedError
 
         else:
-            # Envs that already emit canonical target keys (e.g. MorphBench).
-            parsed['target_pos'] = safe_array_convert(obs_dict.get('target_pos'), 3)
-            parsed['eef_to_target_pos'] = safe_array_convert(obs_dict.get('eef_to_target_pos'), 3)
+            # Envs that already emit canonical keys (e.g. MorphBench).
+            for key, default in parsed.items():
+                if key in obs_dict:
+                    parsed[key] = safe_array_convert(obs_dict[key], default.size)
             
         return parsed
 

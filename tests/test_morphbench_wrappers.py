@@ -36,13 +36,12 @@ def test_reward_distance_matches_observed_geometry(morph):
         assert info["distance_to_target"] == pytest.approx(expected, abs=1e-5)
 
 
+@pytest.mark.parametrize("task", ["MorphBenchReach", "MorphBenchPush"])
 @pytest.mark.parametrize("morph, num_joints", MORPHS.items())
-def test_node_graph_is_a_kinematic_chain(morph, num_joints):
+def test_node_graph_is_a_kinematic_chain(morph, num_joints, task):
     from metamorph.algos.ppo.envs import _build_inner_robosuite_stack
 
-    env = _build_inner_robosuite_stack(
-        {"env_name": "MorphBenchReach", "robot_names": [morph]}
-    )
+    env = _build_inner_robosuite_stack({"env_name": task, "robot_names": [morph]})
     obs = env.reset()
     num_nodes = num_joints + 2  # base, one node per joint, end effector
     edges = obs["edges"].reshape(-1, 2)[: num_nodes - 1].astype(int)
@@ -60,9 +59,80 @@ def test_reachable_targets_match_morphbench_constructor():
     np.random.seed(0)
     with contextlib.chdir(mw.morphbench_root()):
         reference = mw._import_lynx_env_class("MorphBenchReach")(lynx_cfg)
-    np.random.seed(0)
+    mw.seed_lynx_rng(0)
     mw._LYNX_ENV_CACHE.pop(("MorphBenchReach", "morph_001"), None)
     adapted = mw.get_lynx_env("MorphBenchReach", "morph_001")
     np.testing.assert_array_equal(
         reference.kinematic_reachable_points, adapted.kinematic_reachable_points
     )
+
+
+@pytest.mark.parametrize("morph", MORPHS)
+def test_push_reports_box_to_goal_distance_over_full_episodes(morph):
+    from metamorph.envs.wrappers.morphbench_wrappers import MorphBenchEnvWrapper
+
+    env = MorphBenchEnvWrapper("MorphBenchPush", [morph])
+    env.reset(seed=0)
+    rng = np.random.default_rng(0)
+    for step in range(1, 101):
+        obs, _, done, info = env.step(rng.uniform(-1, 1, env.action_space.shape))
+        box_to_goal = obs["secondary_target_pos"][:2] - obs["target_pos"][:2]
+        assert info["distance_to_target"] == pytest.approx(np.linalg.norm(box_to_goal), abs=1e-5)
+        if done:
+            break
+    assert step == 100
+
+
+def test_push_object_node_carries_box_position():
+    from metamorph.algos.ppo.envs import _build_inner_robosuite_stack
+    from metamorph.config import cfg
+    from metamorph.envs.wrappers import morphbench_wrappers as mw
+
+    env = _build_inner_robosuite_stack({"env_name": "MorphBenchPush", "robot_names": ["morph_013"]})
+    obs = env.reset()
+    lynx = mw._LYNX_ENV_CACHE[("MorphBenchPush", "morph_013")]
+    box_pos = lynx.data.xpos[lynx._box_body_id] - lynx.body_pos
+    object_node = obs["proprioceptive"].reshape(cfg.MODEL.MAX_LIMBS, -1)[-1]
+    np.testing.assert_allclose(object_node[:3], box_pos, atol=1e-5)
+
+
+def test_lynx_rng_is_seeded_per_env_and_leaves_global_stream_alone():
+    from metamorph.envs.wrappers.morphbench_wrappers import MorphBenchEnvWrapper
+
+    env = MorphBenchEnvWrapper("MorphBenchPush", ["morph_013"])
+
+    def goal_after_seed(seed):
+        env.seed(seed)
+        return tuple(env.reset()["secondary_target_pos"][:2])
+
+    assert len({goal_after_seed(seed) for seed in (1, 2, 3)}) == 3
+    assert goal_after_seed(1) == goal_after_seed(1)
+
+    np.random.seed(0)
+    expected = np.random.permutation(16)
+    np.random.seed(0)
+    env.reset()
+    np.testing.assert_array_equal(np.random.permutation(16), expected)
+
+
+def test_make_env_seed_reaches_morphbench():
+    from metamorph.algos.ppo.envs import make_env
+    from metamorph.envs.wrappers import morphbench_wrappers as mw
+
+    morph_cfgs = [
+        {"env_name": "MorphBenchPush", "robot_names": [morph]} for morph in ("morph_001", "morph_013")
+    ]
+    make_env("Robosuite-v0", seed=100, rank=3, all_morph_cfg=morph_cfgs)()
+    np.testing.assert_array_equal(
+        mw._LYNX_RNG["state"][1], np.random.RandomState(103).get_state()[1]
+    )
+
+
+def test_push_object_node_context_has_box_size():
+    from metamorph.algos.ppo.envs import _build_inner_robosuite_stack
+    from metamorph.config import cfg
+
+    env = _build_inner_robosuite_stack({"env_name": "MorphBenchPush", "robot_names": ["morph_013"]})
+    obs = env.reset()
+    object_context = obs["context"].reshape(cfg.MODEL.MAX_LIMBS, -1)[-1]
+    np.testing.assert_allclose(object_context[7:10], [0.2, 0.2, 0.2], atol=1e-6)
