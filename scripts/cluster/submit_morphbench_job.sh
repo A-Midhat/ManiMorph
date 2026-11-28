@@ -5,7 +5,7 @@
 #SBATCH --error=logs/%x-%j.err
 #SBATCH --signal=B:TERM@1800
 
-# Train one method/seed on MorphBench reach, then evaluate the final checkpoint
+# Train one method/seed on a MorphBench task, then evaluate the final checkpoint
 # on every training and held-out morphology. Submit through
 # scripts/cluster/launch_morphbench.sh, which sets the resources and exports.
 
@@ -14,11 +14,15 @@ export PYTHONDONTWRITEBYTECODE=1
 
 REPO_ROOT=${MANIMORPH_REPO_ROOT:?Submit through scripts/cluster/launch_morphbench.sh}
 cd "$REPO_ROOT"
+export PYTHONPATH="$REPO_ROOT${PYTHONPATH:+:$PYTHONPATH}"
 
 CONFIG_FILE=${1:?Usage: submit_morphbench_job.sh <config.yaml> <seed> <run-id>}
 SEED=${2:?seed required}
 RUN_ID=${3:?run id required}
-METHOD=$(basename "$CONFIG_FILE" _reach.yaml)
+METHOD=$(basename "$CONFIG_FILE" .yaml)
+TASK=${MANIMORPH_TASK:?Submit through scripts/cluster/launch_morphbench.sh}
+TASK_NAMES=${MANIMORPH_TASKS:?Submit through scripts/cluster/launch_morphbench.sh}
+TASKS="['${TASK_NAMES//+/\',\'}']"
 
 : "${SCRATCH:?SCRATCH must be set by the cluster environment}"
 : "${MORPHBENCH_ROOT:?MORPHBENCH_ROOT must point at the pinned MorphBench checkout}"
@@ -38,7 +42,7 @@ if ! git diff --quiet || ! git diff --cached --quiet; then
     exit 1
 fi
 
-OUT_DIR="${MANIMORPH_OUTPUT_ROOT:-$SCRATCH/manimorph-runs}/$RUN_ID/reach/$METHOD/seed_$SEED"
+OUT_DIR="${MANIMORPH_OUTPUT_ROOT:-$SCRATCH/manimorph-runs}/$RUN_ID/$TASK/$METHOD/seed_$SEED"
 # MANIMORPH_RESUME=1: the run may continue across jobs. A later job reuses OUT_DIR and
 # starts from OUT_DIR/resume.pt; the trainer saves it periodically and on the TERM that
 # Slurm sends 30 min before the time limit (--signal above), then exits 3 = paused.
@@ -79,6 +83,7 @@ touch "$OUT_DIR/RUNNING"
     echo "--- segment"
     echo "run_id=$RUN_ID"
     echo "method=$METHOD"
+    echo "task=$TASK"
     echo "seed=$SEED"
     echo "config=$CONFIG_FILE"
     echo "branch=$(git branch --show-current)"
@@ -98,15 +103,13 @@ export MUJOCO_GL=osmesa
 # One BLAS/OpenMP thread per env worker; 32 workers already fill the CPUs.
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 export PYTHONUNBUFFERED=1
-# The venv may be an editable install of another checkout; import this one.
-export PYTHONPATH="$REPO_ROOT${PYTHONPATH:+:$PYTHONPATH}"
 export WANDB_DIR="$OUT_DIR/wandb"
 export WANDB_CONSOLE=off
 export WANDB_DISABLE_CODE=true
 export WANDB_DISABLE_GIT=true
-export WANDB_NAME="${METHOD}-s${SEED}"
+export WANDB_NAME="${TASK}-${METHOD}-s${SEED}"
 export WANDB_RUN_GROUP="${RUN_ID}-${METHOD}"
-export WANDB_TAGS="morphbench,reach,$METHOD"
+export WANDB_TAGS="morphbench,$TASK,$METHOD"
 
 EXTRA_OPTS=()
 case "${WANDB_MODE_REQUEST:-offline}" in
@@ -138,6 +141,7 @@ python -u tools/train_ppo.py \
     OUT_DIR "$OUT_DIR" \
     DEVICE "$DEVICE" \
     MORPHBENCH.ROOT "$MORPHBENCH_ROOT" \
+    MORPHBENCH.TASKS "$TASKS" \
     "${EXTRA_OPTS[@]}" &
 TRAIN_PID=$!
 wait "$TRAIN_PID"

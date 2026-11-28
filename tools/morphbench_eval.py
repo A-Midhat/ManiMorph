@@ -108,7 +108,7 @@ def main() -> None:
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
 
-    train_morphs = list(cfg.ROBOSUITE.TRAINING_MORPHOLOGIES)
+    train_morphs = list(dict.fromkeys(cfg.ROBOSUITE.TRAINING_MORPHOLOGIES))
     tasks = sorted(set(cfg.ROBOSUITE.ENV_NAMES))
     if len(tasks) != 1:
         raise ValueError(f"Expected a single-task run, found tasks {tasks}")

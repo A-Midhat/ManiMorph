@@ -1,6 +1,6 @@
 ENV_NAME: "Robosuite-v0"
 
-# MorphBench Reach: ModuMorph (Transformer + HN, no FiLM avg_nodes + Object-as-Node + SWAT)
+# MorphBench (task from MORPHBENCH.TASKS, reach by default): ManiMorph (Transformer + FiLM avg_nodes + Object-as-Node + SWAT)
 # Trained on 16 Lynx morphologies; 4 held out (one per joint-count group with
 # enough members) for zero-shot evaluation, listed in MORPHBENCH.HELDOUT_MORPHOLOGIES.
 
@@ -12,23 +12,13 @@ ROBOSUITE:
     "morph_011", "morph_012", "morph_014", "morph_015",
     "morph_016_v2", "morph_017", "morph_019", "morph_020"
   ]
-  ENV_NAMES: [
-    "MorphBenchReach", "MorphBenchReach", "MorphBenchReach", "MorphBenchReach",
-    "MorphBenchReach", "MorphBenchReach", "MorphBenchReach", "MorphBenchReach",
-    "MorphBenchReach", "MorphBenchReach", "MorphBenchReach", "MorphBenchReach",
-    "MorphBenchReach", "MorphBenchReach", "MorphBenchReach", "MorphBenchReach"
-  ]
-  CONTROLLERS: [
-    "JOINT_VELOCITY", "JOINT_VELOCITY", "JOINT_VELOCITY", "JOINT_VELOCITY",
-    "JOINT_VELOCITY", "JOINT_VELOCITY", "JOINT_VELOCITY", "JOINT_VELOCITY",
-    "JOINT_VELOCITY", "JOINT_VELOCITY", "JOINT_VELOCITY", "JOINT_VELOCITY",
-    "JOINT_VELOCITY", "JOINT_VELOCITY", "JOINT_VELOCITY", "JOINT_VELOCITY"
-  ]
+  CONTROLLERS: ["JOINT_VELOCITY"]
   GRIPPER_TYPES: [null]
   MAX_OBJECT_STATE_DIM: 50
 
 
 MORPHBENCH:
+  TASKS: ["MorphBenchReach"]
   HELDOUT_MORPHOLOGIES: [
     "morph_002_v2", "morph_006", "morph_013", "morph_018"
   ]
@@ -44,7 +34,7 @@ MODEL:
 
   ADD_OBJECT_NODE: True
   OBJECT_POSE_IN_CONTEXT: True
-  TASK_EMBED_DIM: 0
+  TASK_EMBED_DIM: 64
   TASK_LATE_FUSION: False
 
   MAX_LIMBS: 11
@@ -67,7 +57,7 @@ MODEL:
     USE_SWAT_RE: True
     HN_EMBED: True
     HN_DECODER: True
-    USE_HN_TASK: False
+    USE_HN_TASK: True
     FILM_CONTEXT_MODE: "avg_nodes"
 
 PPO:
@@ -89,4 +79,3 @@ LOGGING:
   PROJECT: "ManiMorph-MorphBench"
   ENTITY: "mprzystupa"
 
-OUT_DIR: "./output/MorphBench_Reach_ModuMorph_s1409"
