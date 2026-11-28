@@ -6,7 +6,6 @@ Usage: python tools/morphbench_home_poses.py --cfg configs/morphbench/manimorph.
 
 import argparse
 import json
-import os
 from pathlib import Path
 
 from metamorph.config import cfg
@@ -25,11 +24,7 @@ def main() -> None:
     args = parse_args()
     cfg.merge_from_file(args.cfg)
     morphs = sorted(set(cfg.ROBOSUITE.TRAINING_MORPHOLOGIES) | set(cfg.MORPHBENCH.HELDOUT_MORPHOLOGIES))
-    commit_file = mw.morphbench_root() / "COMMIT"
-    commit = commit_file.read_text().strip() if commit_file.is_file() else os.popen(
-        f"git -C {mw.morphbench_root()} rev-parse HEAD"
-    ).read().strip()
-    poses = {"morphbench_commit": commit}
+    poses = {"morphbench_commit": mw.morphbench_commit()}
     for task in args.tasks:
         poses[task] = {}
         for morph in morphs:

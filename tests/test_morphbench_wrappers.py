@@ -1,5 +1,6 @@
 """MorphBench adapter checks; needs a MorphBench checkout at $MORPHBENCH_ROOT."""
 
+import contextlib
 import os
 
 import numpy as np
@@ -23,6 +24,19 @@ def morphbench_cfg():
     cfg.MORPHBENCH.ROOT = os.environ["MORPHBENCH_ROOT"]
     yield cfg
     cfg.merge_from_other_cfg(saved)
+
+
+@contextlib.contextmanager
+def overridden_cfg(*opts):
+    """Applies KEY VALUE config overrides for the block, then restores the config."""
+    from metamorph.config import cfg
+
+    saved = cfg.clone()
+    cfg.merge_from_list(list(opts))
+    try:
+        yield cfg
+    finally:
+        cfg.merge_from_other_cfg(saved)
 
 
 @pytest.mark.parametrize("morph", MORPHS)
@@ -146,16 +160,11 @@ def test_push_box_scales_reach_the_sim_and_object_node(morphbench_cfg):
     from metamorph.algos.ppo.envs import _build_inner_robosuite_stack
     from metamorph.envs.wrappers.morphbench_wrappers import get_lynx_env
 
-    saved = morphbench_cfg.clone()
-    morphbench_cfg.MORPHBENCH.BOX_SCALE = 1.5
-    morphbench_cfg.MORPHBENCH.BOX_DENSITY_SCALE = 2.0
-    morphbench_cfg.MORPHBENCH.BOX_FRICTION_SCALE = 3.0
-    try:
+    scales = ("MORPHBENCH.BOX_SCALE", 1.5, "MORPHBENCH.BOX_DENSITY_SCALE", 2.0, "MORPHBENCH.BOX_FRICTION_SCALE", 3.0)
+    with overridden_cfg(*scales):
         env = _build_inner_robosuite_stack({"env_name": "MorphBenchPush", "robot_names": ["morph_013"]})
         obs = env.reset()
         lynx = get_lynx_env("MorphBenchPush", "morph_013")
-    finally:
-        morphbench_cfg.merge_from_other_cfg(saved)
     model = lynx.model
     geom = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "push_box_geom")
     np.testing.assert_allclose(model.geom_size[geom], [0.15, 0.15, 0.15])
@@ -189,13 +198,8 @@ def test_wipe_resets_home_after_motion_and_tracks_remaining_markers():
 
 @pytest.fixture
 def cartesian_cfg():
-    from metamorph.config import cfg
-
-    saved = cfg.clone()
-    cfg.MORPHBENCH.HOME_POSE = "manipulable"
-    cfg.MODEL.TRANSFORMER.DECODER_OUT_DIM = 3
-    yield cfg
-    cfg.merge_from_other_cfg(saved)
+    with overridden_cfg("MORPHBENCH.HOME_POSE", "manipulable", "MODEL.TRANSFORMER.DECODER_OUT_DIM", 3) as cfg:
+        yield cfg
 
 
 @pytest.mark.parametrize("morph", MORPHS)

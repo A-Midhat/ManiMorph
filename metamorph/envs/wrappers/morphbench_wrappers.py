@@ -4,6 +4,7 @@ import contextlib
 import functools
 import json
 import os
+import subprocess
 import sys
 from collections import OrderedDict
 from pathlib import Path
@@ -15,7 +16,7 @@ from gym.spaces import Box, Dict
 from robosuite.utils.binding_utils import MjModel
 
 from metamorph.config import cfg, get_list_cfg
-from metamorph.envs.wrappers.robosuite_wrappers import RobosuiteEnvWrapper
+from metamorph.envs.wrappers.robosuite_wrappers import OSC_HAND_DIMS, RobosuiteEnvWrapper
 
 MORPHBENCH_PREFIX = "MorphBench"
 BASE_BODY = "lynx_base"
@@ -80,6 +81,16 @@ def _wipe_object_values(lynx, eef_pos: np.ndarray, task_obs: np.ndarray) -> dict
 # - train_overrides: TrainConfig replacements. Push follows MorphBench's IsaacLab task
 #   (100-step episodes, no collision terms); the MuJoCo collision check counts the box
 #   resting on the table and would end every episode at step 1.
+def _scale_push_box(lynx_cfg) -> None:
+    """Applies MORPHBENCH.BOX_* scales to the box in a MorphBench push config."""
+    push = lynx_cfg.MorphConfig.push_dict
+    size = cfg.MORPHBENCH.BOX_SCALE
+    for axis in ("x", "y", "z"):
+        push[f"box_half_{axis}"] = float(push[f"box_half_{axis}"]) * size
+    push.box_mass = float(push.box_mass) * size**3 * cfg.MORPHBENCH.BOX_DENSITY_SCALE
+    push.box_friction = float(push.box_friction) * cfg.MORPHBENCH.BOX_FRICTION_SCALE
+
+
 TASKS = {
     "MorphBenchReach": {
         "config": "configs/sim_reach.yaml",
@@ -92,6 +103,7 @@ TASKS = {
         "reach_fixes": True,
         "set_reset_pose": False,
         "train_overrides": {},
+        "config_hook": None,
     },
     "MorphBenchPush": {
         "config": "configs/sim_push.yaml",
@@ -110,6 +122,7 @@ TASKS = {
         "reach_fixes": False,
         "set_reset_pose": False,
         "train_overrides": {"collision_detection": False, "max_steps_per_episode": 100},
+        "config_hook": _scale_push_box,
     },
     "MorphBenchWipe": {
         "config": "configs/sim_wipe.yaml",
@@ -127,6 +140,7 @@ TASKS = {
         "reach_fixes": False,
         "set_reset_pose": True,
         "train_overrides": {},
+        "config_hook": None,
     },
 }
 
@@ -153,6 +167,14 @@ def morphbench_root() -> Path:
             f"MorphBench checkout not found at {root}; set MORPHBENCH.ROOT or $MORPHBENCH_ROOT"
         )
     return root
+
+
+def morphbench_commit() -> str:
+    """Commit of the MorphBench checkout, from its COMMIT file or git."""
+    root = morphbench_root()
+    if (root / "COMMIT").is_file():
+        return (root / "COMMIT").read_text().strip()
+    return subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
 
 
 class _CanonicalObsLayout:
@@ -182,24 +204,32 @@ def _import_lynx_env_class(task: str):
     return type(f"Canonical{spec['class']}", (_CanonicalObsLayout, lynx_cls), {})
 
 
+def _morph_yaml(morph: str) -> Path:
+    path = morphbench_root() / cfg.MORPHBENCH.MORPH_DIR / f"{morph}.yaml"
+    if not path.is_file():
+        raise FileNotFoundError(f"Morphology yaml not found: {path}")
+    return path
+
+
 def morph_num_joints(morph: str) -> int:
     """Active joint count from the morphology yaml, without building the env."""
     from omegaconf import OmegaConf  # MorphBench-only dependency
 
-    morph_yaml = morphbench_root() / cfg.MORPHBENCH.MORPH_DIR / f"{morph}.yaml"
-    return int(OmegaConf.load(morph_yaml).MorphConfig.robot_description_dict.num_joints)
+    return int(OmegaConf.load(_morph_yaml(morph)).MorphConfig.robot_description_dict.num_joints)
+
+
+def morph_max_limbs_joints(morphs: list) -> tuple:
+    """Robosuite-style (limbs, joints) counts for the largest arm: base, one link per joint and the hand."""
+    num_joints = max(morph_num_joints(m) for m in morphs)
+    return num_joints + 2, num_joints + 1
 
 
 def build_lynx_config(task: str, morph: str):
     """Task config from MorphBench with the morph's description and our run overrides."""
     from omegaconf import OmegaConf  # MorphBench-only dependency
 
-    root = morphbench_root()
-    morph_yaml = root / cfg.MORPHBENCH.MORPH_DIR / f"{morph}.yaml"
-    if not morph_yaml.is_file():
-        raise FileNotFoundError(f"Morphology yaml not found: {morph_yaml}")
     lynx_cfg = OmegaConf.merge(
-        OmegaConf.load(root / TASKS[task]["config"]), OmegaConf.load(morph_yaml)
+        OmegaConf.load(morphbench_root() / TASKS[task]["config"]), OmegaConf.load(_morph_yaml(morph))
     )
     lynx_cfg.TrainConfig.render_mode = None
     lynx_cfg.TrainConfig.real_time_speed = False
@@ -207,8 +237,8 @@ def build_lynx_config(task: str, morph: str):
     lynx_cfg.DomainRand.enable = False
     for key, value in TASKS[task]["train_overrides"].items():
         lynx_cfg.TrainConfig[key] = value
-    if task == "MorphBenchPush":
-        _scale_push_box(lynx_cfg.MorphConfig.push_dict)
+    if TASKS[task]["config_hook"] is not None:
+        TASKS[task]["config_hook"](lynx_cfg)
     if not TASKS[task]["reach_fixes"]:
         return lynx_cfg
     # Kinematic targets are sampled after construction (see _sample_reachable_targets).
@@ -222,15 +252,6 @@ def build_lynx_config(task: str, morph: str):
     num_joints = int(lynx_cfg.MorphConfig.robot_description_dict.num_joints)
     lynx_cfg.RLConfig.JOINT_LIMITS = list(lynx_cfg.RLConfig.JOINT_LIMITS)[:num_joints]
     return lynx_cfg
-
-
-def _scale_push_box(push) -> None:
-    """Applies MORPHBENCH.BOX_* scales to the push_dict of a MorphBench push config."""
-    size = cfg.MORPHBENCH.BOX_SCALE
-    for axis in ("x", "y", "z"):
-        push[f"box_half_{axis}"] = float(push[f"box_half_{axis}"]) * size
-    push.box_mass = float(push.box_mass) * size**3 * cfg.MORPHBENCH.BOX_DENSITY_SCALE
-    push.box_friction = float(push.box_friction) * cfg.MORPHBENCH.BOX_FRICTION_SCALE
 
 
 class _AttrDict(dict):
@@ -288,7 +309,7 @@ def _lynx_rng():
 
 def get_lynx_env(task: str, morph: str):
     box = (cfg.MORPHBENCH.BOX_SCALE, cfg.MORPHBENCH.BOX_DENSITY_SCALE, cfg.MORPHBENCH.BOX_FRICTION_SCALE)
-    key = (task, morph, box if task == "MorphBenchPush" else None)
+    key = (task, morph, box)
     if key not in _LYNX_ENV_CACHE:
         from omegaconf import OmegaConf  # MorphBench-only dependency
 
@@ -413,8 +434,7 @@ def home_pose_deg(task: str, morph: str):
     if not _HOME_POSES:
         path = REPO_ROOT / cfg.MORPHBENCH.HOME_POSES_FILE
         _HOME_POSES.update(json.loads(path.read_text()))
-        commit_file = morphbench_root() / "COMMIT"
-        if commit_file.is_file() and commit_file.read_text().strip() != _HOME_POSES["morphbench_commit"]:
+        if morphbench_commit() != _HOME_POSES["morphbench_commit"]:
             raise ValueError(f"{path} was computed for MorphBench {_HOME_POSES['morphbench_commit']}")
     return _HOME_POSES[task][morph]
 
@@ -471,7 +491,8 @@ class MorphBenchEnvWrapper(RobosuiteEnvWrapper):
         )
         if cfg.MODEL.TYPE == "mlp":
             # RobosuiteMLPFlattener reads robosuite's concatenated proprio key.
-            self._obs_dims += (("robot0_proprio-state", 3 * len(joint_names) + 7),)
+            proprio_dim = sum(len(joint_names) if d is None else d for _, d in ROBOT_OBS_DIMS)
+            self._obs_dims += (("robot0_proprio-state", proprio_dim),)
         self._command_scale = np.asarray(self.lynx.action_space.high, dtype=np.float32)
         home = home_pose_deg(env_name, self.morph)
         self._home_deg = None if home is None else np.asarray(home, dtype=np.float64)
@@ -480,7 +501,7 @@ class MorphBenchEnvWrapper(RobosuiteEnvWrapper):
             if self._home_deg is None:
                 raise ValueError(f"{CARTESIAN_CONTROLLER} needs MORPHBENCH.HOME_POSE manipulable")
             self._ik = _lynx_ik(self.lynx)
-        action_dim = 3 if self._ik is not None else len(joint_names)
+        action_dim = OSC_HAND_DIMS[controller] if self._ik is not None else len(joint_names)
 
         self.env = SimpleNamespace(robots=[_LynxRobotShim(self.morph, joint_names, action_dim)])
         self.sim = SimpleNamespace(model=MjModel(m))

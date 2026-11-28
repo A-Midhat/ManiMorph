@@ -140,9 +140,8 @@ def main() -> None:
     with args.out.open("w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=FIELDS)
         writer.writeheader()
-        for task_idx, task in enumerate(tasks):
-            if args.tasks and task not in args.tasks:
-                continue
+        for task in args.tasks or tasks:
+            task_idx = tasks.index(task)
             for morph, split in splits:
                 row = {
                     "task": task,
