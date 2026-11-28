@@ -24,6 +24,7 @@ GRES=""
 CPUS=""
 MEM=""
 TIME=""
+EXCLUDE=""
 WANDB_MODE_REQUEST="offline"
 
 usage() {
@@ -34,6 +35,7 @@ Usage: bash scripts/cluster/launch_morphbench.sh --gres G --cpus N --mem M --tim
   --cpus N            CPUs per job (32 env workers run 2 per CPU at 16)
   --mem SIZE          Memory per job (e.g. 8G)
   --time D-HH:MM:SS   Walltime per job
+  --exclude NODES     Slurm nodes to avoid (e.g. a node with a broken GPU)
   --task NAMES        Comma-separated MorphBench tasks: reach (default), push, wipe;
                       several train one multi-task policy
   --control MODE      joint (default) or cartesian (end-effector IK, MorphBench PR #5)
@@ -56,6 +58,7 @@ while [ $# -gt 0 ]; do
         --cpus) CPUS=$2; shift 2 ;;
         --mem) MEM=$2; shift 2 ;;
         --time) TIME=$2; shift 2 ;;
+        --exclude) EXCLUDE=$2; shift 2 ;;
         --task) TASK=$2; shift 2 ;;
         --control) CONTROL=$2; shift 2 ;;
         --home-pose) HOME_POSE=$2; shift 2 ;;
@@ -137,6 +140,7 @@ MANIFEST="logs/submissions/${RUN_ID}.tsv"
 
 SBATCH_RESOURCES=(--account "$ACCOUNT" --cpus-per-task "$CPUS" --mem "$MEM" --time "$TIME")
 [ "$GRES" != "none" ] && SBATCH_RESOURCES+=(--gres "$GRES")
+[ -n "$EXCLUDE" ] && SBATCH_RESOURCES+=(--exclude "$EXCLUDE")
 
 [ -n "$FILTER_METHOD" ] && METHODS=("$FILTER_METHOD")
 for method in "${METHODS[@]}"; do
