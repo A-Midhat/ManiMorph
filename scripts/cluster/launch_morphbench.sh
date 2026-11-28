@@ -16,6 +16,8 @@ SMOKE=false
 FILTER_METHOD=""
 FILTER_SEED=""
 TASK="reach"
+CONTROL="joint"
+HOME_POSE=""
 RUN_ID=""
 ACCOUNT="def-gberseth"
 GRES=""
@@ -34,6 +36,8 @@ Usage: bash scripts/cluster/launch_morphbench.sh --gres G --cpus N --mem M --tim
   --time D-HH:MM:SS   Walltime per job
   --task NAMES        Comma-separated MorphBench tasks: reach (default), push, wipe;
                       several train one multi-task policy
+  --control MODE      joint (default) or cartesian (end-effector IK, MorphBench PR #5)
+  --home-pose MODE    zero or manipulable (default: zero for joint, manipulable for cartesian)
   --method NAME       One of: manimorph modumorph metamorph manimorph_rodri
   --seed SEED         One of: 1409 2008 3296
   --run-id ID         Campaign identifier (default: morphbench-<task>_<utc>_<commit>)
@@ -53,6 +57,8 @@ while [ $# -gt 0 ]; do
         --mem) MEM=$2; shift 2 ;;
         --time) TIME=$2; shift 2 ;;
         --task) TASK=$2; shift 2 ;;
+        --control) CONTROL=$2; shift 2 ;;
+        --home-pose) HOME_POSE=$2; shift 2 ;;
         --method) FILTER_METHOD=$2; shift 2 ;;
         --seed) FILTER_SEED=$2; shift 2 ;;
         --run-id) RUN_ID=$2; shift 2 ;;
@@ -85,6 +91,21 @@ done
 # sbatch --export splits on commas, so task names travel joined by "+".
 TASK_NAMES_JOINED=$(IFS=+; echo "${TASK_NAMES[*]}")
 TASK_LABEL=${TASK//,/-}
+[ "$CONTROL" = cartesian ] && TASK_LABEL="${TASK_LABEL}-cartesian"
+[ "$CONTROL" = joint ] && [ "$HOME_POSE" = manipulable ] && TASK_LABEL="${TASK_LABEL}-home"
+case "$CONTROL" in
+    joint) HOME_POSE=${HOME_POSE:-zero} ;;
+    cartesian) HOME_POSE=${HOME_POSE:-manipulable} ;;
+    *) echo "Unknown control: $CONTROL" >&2; exit 1 ;;
+esac
+case "$HOME_POSE" in
+    zero|manipulable) ;;
+    *) echo "Unknown home pose: $HOME_POSE" >&2; exit 1 ;;
+esac
+if [ "$CONTROL" = cartesian ] && [ "$HOME_POSE" = zero ]; then
+    echo "Cartesian control needs --home-pose manipulable (the zero posture is singular)" >&2
+    exit 1
+fi
 if [ -n "$FILTER_METHOD" ] && [ ! -f "configs/morphbench/${FILTER_METHOD}.yaml" ]; then
     echo "Unknown method: $FILTER_METHOD" >&2
     exit 1
@@ -124,7 +145,7 @@ for method in "${METHODS[@]}"; do
         [ "$SMOKE" = true ] && [ -z "$FILTER_SEED" ] && [ "$seed" != "${SEEDS[0]}" ] && continue
         config="configs/morphbench/${method}.yaml"
         cmd=(sbatch --parsable "${SBATCH_RESOURCES[@]}" --job-name "mb-${TASK_LABEL}-${method}-s${seed}"
-             --export "ALL,MANIMORPH_REPO_ROOT=$REPO_ROOT,EXPECTED_GIT_COMMIT=$COMMIT,MANIMORPH_TASK=$TASK_LABEL,MANIMORPH_TASKS=$TASK_NAMES_JOINED,MANIMORPH_SMOKE=$([ "$SMOKE" = true ] && echo 1 || echo 0),WANDB_MODE_REQUEST=$WANDB_MODE_REQUEST,MANIMORPH_TRAIN_OPTS=${MANIMORPH_TRAIN_OPTS:-}"
+             --export "ALL,MANIMORPH_REPO_ROOT=$REPO_ROOT,EXPECTED_GIT_COMMIT=$COMMIT,MANIMORPH_TASK=$TASK_LABEL,MANIMORPH_TASKS=$TASK_NAMES_JOINED,MANIMORPH_CONTROL=$CONTROL,MANIMORPH_HOME_POSE=$HOME_POSE,MANIMORPH_SMOKE=$([ "$SMOKE" = true ] && echo 1 || echo 0),WANDB_MODE_REQUEST=$WANDB_MODE_REQUEST,MANIMORPH_TRAIN_OPTS=${MANIMORPH_TRAIN_OPTS:-}"
              scripts/cluster/submit_morphbench_job.sh "$config" "$seed" "$RUN_ID")
         if [ "$DRY_RUN" = true ]; then
             echo "${cmd[*]}"

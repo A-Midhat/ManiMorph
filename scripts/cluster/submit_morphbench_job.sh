@@ -61,6 +61,8 @@ touch "$OUT_DIR/RUNNING"
     echo "run_id=$RUN_ID"
     echo "method=$METHOD"
     echo "task=$TASK"
+    echo "control=${MANIMORPH_CONTROL:-joint}"
+    echo "home_pose=${MANIMORPH_HOME_POSE:-zero}"
     echo "seed=$SEED"
     echo "config=$CONFIG_FILE"
     echo "branch=$(git branch --show-current)"
@@ -88,7 +90,12 @@ export WANDB_NAME="${TASK}-${METHOD}-s${SEED}"
 export WANDB_RUN_GROUP="${RUN_ID}-${METHOD}"
 export WANDB_TAGS="morphbench,$TASK,$METHOD"
 
-EXTRA_OPTS=()
+EXTRA_OPTS=(MORPHBENCH.HOME_POSE "${MANIMORPH_HOME_POSE:-zero}")
+case "${MANIMORPH_CONTROL:-joint}" in
+    joint) ;;
+    cartesian) EXTRA_OPTS+=(ROBOSUITE.CONTROLLERS "['OSC_POSITION']" MODEL.TRANSFORMER.DECODER_OUT_DIM 3) ;;
+    *) echo "Unknown control: $MANIMORPH_CONTROL" >&2; exit 1 ;;
+esac
 case "${WANDB_MODE_REQUEST:-offline}" in
     disabled) EXTRA_OPTS+=(LOGGING.USE_WANDB False) ;;
     offline) export WANDB_MODE=offline ;;

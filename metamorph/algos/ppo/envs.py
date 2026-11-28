@@ -38,6 +38,7 @@ def _build_inner_robosuite_stack(config_dict):
         base_env = MorphBenchEnvWrapper(
             env_name=config_dict['env_name'],
             robot_names=config_dict['robot_names'],
+            controller_names=config_dict.get('controller_names'),
         )
     else:
         base_env = RobosuiteEnvWrapper(

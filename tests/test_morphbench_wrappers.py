@@ -158,3 +158,43 @@ def test_wipe_resets_home_after_motion_and_tracks_remaining_markers():
     obs = env._observation(lynx._get_observation())
     np.testing.assert_allclose(obs["target_pos"], markers[2:].mean(axis=0), atol=1e-5)
     assert obs["proportion_wiped"][0] == pytest.approx(2 / lynx.num_markers)
+
+
+@pytest.fixture
+def cartesian_cfg():
+    from metamorph.config import cfg
+
+    saved = cfg.clone()
+    cfg.MORPHBENCH.HOME_POSE = "manipulable"
+    cfg.MODEL.TRANSFORMER.DECODER_OUT_DIM = 3
+    yield cfg
+    cfg.merge_from_other_cfg(saved)
+
+
+@pytest.mark.parametrize("morph", MORPHS)
+def test_cartesian_actions_steer_the_tip_from_the_home_pose(morph, cartesian_cfg):
+    from metamorph.envs.wrappers.morphbench_wrappers import MorphBenchEnvWrapper, home_pose_deg
+
+    env = MorphBenchEnvWrapper("MorphBenchPush", [morph], ["OSC_POSITION"])
+    assert env.action_space.shape == (3,)
+    for direction in np.eye(3):
+        obs = env.reset()
+        np.testing.assert_allclose(
+            np.degrees(env.lynx.data.qpos[env._qvel_adr]), home_pose_deg("MorphBenchPush", morph), atol=1e-6
+        )
+        goal = obs["robot0_eef_pos"] + 0.05 * direction
+        for _ in range(10):
+            obs, *_ = env.step(np.clip((goal - obs["robot0_eef_pos"]) / 0.05, -1, 1))
+        assert np.linalg.norm(goal - obs["robot0_eef_pos"]) < 0.02
+
+
+def test_cartesian_hand_node_carries_the_three_action_scalars(cartesian_cfg):
+    from metamorph.algos.ppo.envs import _build_inner_robosuite_stack
+
+    env = _build_inner_robosuite_stack(
+        {"env_name": "MorphBenchPush", "robot_names": ["morph_013"], "controller_names": ["OSC_POSITION"]}
+    )
+    obs = env.reset()
+    unmasked = np.flatnonzero(~obs["act_padding_mask"])
+    hand_node = 6 + 1  # base, six joint links, then the hand
+    np.testing.assert_array_equal(unmasked, hand_node * 3 + np.arange(3))

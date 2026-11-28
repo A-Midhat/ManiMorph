@@ -119,6 +119,11 @@ _C.MORPHBENCH.TARGET_SAMPLING = "kinematic_sampling"
 _C.MORPHBENCH.HELDOUT_MORPHOLOGIES = []
 # MorphBench tasks paired with every TRAINING_MORPHOLOGIES entry; several make a multi-task run.
 _C.MORPHBENCH.TASKS = []
+# Episode start posture: "zero" (MorphBench's own reset) or "manipulable" (per-arm pose
+# found by home_pose_search; needed for OSC_POSITION, whose IK is singular at zero).
+_C.MORPHBENCH.HOME_POSE = "zero"
+# Per-task, per-arm home poses written by tools/morphbench_home_poses.py (repo-relative).
+_C.MORPHBENCH.HOME_POSES_FILE = "configs/morphbench/home_poses.json"
 
 _C.ROBOSUITE.OBJECTS = CN()
 _C.ROBOSUITE.OBJECTS.CUBE_SCALE = 1.0 # FOR CUSTOM ENV
