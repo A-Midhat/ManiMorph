@@ -43,6 +43,8 @@ from .reppo_utils import (
 )
 
 KL_ESTIMATORS = ("mc", "exact")
+KL_OUTLIER_MULT = 10.0  # a state counts as a KL outlier above this many KL targets
+KL_REPORT_THRESHOLD = 100.0  # per-state KL that triggers a one-line dump of that state
 
 
 class RolloutBufferReppo(RolloutBufferPlus):
@@ -79,6 +81,8 @@ def _validate_args(args):
 
 
 class REPPO(PPOPlus):
+    _kl_outlier_reported = False  # set per iteration so the outlier dump prints at most once
+
     def __init__(self, print_model=True):
         args = cfg.REPPO
         _validate_args(args)
@@ -194,9 +198,17 @@ class REPPO(PPOPlus):
         loss.backward()
         grad_norm = nn.utils.clip_grad_norm_(self.actor_params, args.MAX_GRAD_NORM)
         self.actor_optimizer.step()
+        log_std = pi.dist.stddev.detach().log().masked_fill(act_mask, float("inf"))
+        if args.KL_MODE != "none" and not self._kl_outlier_reported:
+            self._report_kl_outlier(kl.detach(), unpacked, old_mean, old_std, new_mean.detach(),
+                                    new_std.detach(), act_mask)
         return {
             "actor_loss": loss.detach(),
             "approx_kl": kl.detach().mean(),
+            "kl_max": kl.detach().max(),
+            "kl_outlier_frac": (kl.detach() > KL_OUTLIER_MULT * args.KL_TARGET).float().mean(),
+            "log_std_min": log_std.min(),
+            "mean_abs_max": pi.dist.mean.detach().abs().masked_fill(act_mask, 0.0).max(),
             "kl_inside_frac": (kl.detach() < args.KL_TARGET).float().mean(),
             "entropy_per_dim": (entropy.detach() / n_valid.clamp(min=1)).mean(),
             "q_mean": q.detach().mean(),
@@ -204,12 +216,28 @@ class REPPO(PPOPlus):
             "grad_norm": grad_norm.detach(),
         }
 
+    def _report_kl_outlier(self, kl, unpacked, old_mean, old_std, new_mean, new_std, act_mask):
+        """Print the worst state's policy parameters once per iteration when its KL is extreme."""
+        worst = int(kl.argmax())
+        if kl[worst] < KL_REPORT_THRESHOLD:
+            return
+        self._kl_outlier_reported = True
+        valid = ~act_mask[worst]
+        fmt = lambda t: np.array2string(t[worst][valid].cpu().numpy(), precision=3, max_line_width=400)
+        obs_nodes, obs_env = unpacked[0], unpacked[4]
+        env_max = max((float(v[worst].abs().max()) for v in obs_env.values()), default=0.0)
+        print(f"[kl-outlier] state kl={kl[worst]:.4g} | max|node obs| {obs_nodes[:, worst].abs().max():.4g}"
+              f" | max|env obs| {env_max:.4g}"
+              f" | old mean {fmt(old_mean)} | old log_std {fmt(old_std.log())}"
+              f" | new mean {fmt(new_mean)} | new log_std {fmt(new_std.log())}", flush=True)
+
     def train_on_batch(self, cur_iter, task_id_map):
         args = cfg.REPPO
         ac = self.actor_critic
         ro = self.rollout
         env_step = self.env_steps_done(cur_iter)
         t0 = time.time()
+        self._kl_outlier_reported = False
 
         self.old_mu_net.load_state_dict(ac.mu_net.state_dict())
         soft = soft_rewards(ro.rew, ro.next_logp, ac.alpha.detach(), cfg.PPO.GAMMA, ro.masks)
@@ -261,6 +289,7 @@ class REPPO(PPOPlus):
         print(f"iter {cur_iter}: rollout {getattr(self, 'rollout_seconds', 0.0):.1f}s | "
               f"update {len(actor_stats)} steps {update_seconds:.1f}s | "
               f"alpha={metrics['reppo/temperature']:.4f} beta={metrics['reppo/lagrangian']:.4f} "
-              f"kl={metrics['reppo/approx_kl']:.4f} q={metrics['reppo/q_mean']:.2f} "
+              f"kl={metrics['reppo/approx_kl']:.4f} kl_max={metrics['reppo/kl_max']:.4g} "
+              f"outliers={metrics['reppo/kl_outlier_frac']:.2e} log_std_min={metrics['reppo/log_std_min']:.2f} q={metrics['reppo/q_mean']:.2f} "
               f"target=[{metrics['reppo/target_min']:.1f}, {metrics['reppo/target_max']:.1f}] "
               f"oos={oos:.4f}")
