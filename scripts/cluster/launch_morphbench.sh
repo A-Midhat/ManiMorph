@@ -8,7 +8,7 @@ set -euo pipefail
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 cd "$REPO_ROOT"
 
-METHODS=(manimorph modumorph metamorph manimorph_rodri)
+METHODS=(manimorph manimorph_all_nodes modumorph metamorph manimorph_rodri)
 SEEDS=(1409 2008 3296)
 
 DRY_RUN=false
@@ -38,7 +38,7 @@ Usage: bash scripts/cluster/launch_morphbench.sh --gres G --cpus N --mem M --tim
                       several train one multi-task policy
   --control MODE      joint (default) or cartesian (end-effector IK, MorphBench PR #5)
   --home-pose MODE    zero or manipulable (default: zero for joint, manipulable for cartesian)
-  --method NAME       One of: manimorph modumorph metamorph manimorph_rodri
+  --method NAME       One of: manimorph manimorph_all_nodes modumorph metamorph manimorph_rodri
   --seed SEED         One of: 1409 2008 3296
   --run-id ID         Campaign identifier (default: morphbench-<task>_<utc>_<commit>)
   --account NAME      Slurm account (default: def-gberseth)

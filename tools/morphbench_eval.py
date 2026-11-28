@@ -15,6 +15,7 @@ from metamorph.algos.ppo.model import Agent
 from metamorph.config import cfg
 
 FIELDS = [
+    "task",
     "morph",
     "split",
     "episodes",
@@ -61,7 +62,7 @@ def load_agent(run_dir: Path, checkpoint: str, device: str):
 
 @torch.no_grad()
 def evaluate_morph(
-    agent, ob_rms, task: str, morph: str, args: argparse.Namespace
+    agent, ob_rms, task: str, task_idx: int, morph: str, args: argparse.Namespace
 ) -> dict:
     cfg.ROBOSUITE.TRAINING_MORPHOLOGIES = [morph]
     cfg.ROBOSUITE.ENV_NAMES = [task]
@@ -71,8 +72,8 @@ def evaluate_morph(
     )
     if ob_rms is not None:
         set_ob_rms(envs, ob_rms)
-    # Single-task runs map every env to task embedding 0.
-    task_ids = torch.zeros(args.num_envs, dtype=torch.long, device=cfg.DEVICE)
+    # Training indexes the task embedding by position in the sorted task names.
+    task_ids = torch.full((args.num_envs,), task_idx, dtype=torch.long, device=cfg.DEVICE)
 
     successes, distances, returns = [], [], []
     episode_return = np.zeros(args.num_envs)
@@ -110,8 +111,6 @@ def main() -> None:
 
     train_morphs = list(dict.fromkeys(cfg.ROBOSUITE.TRAINING_MORPHOLOGIES))
     tasks = sorted(set(cfg.ROBOSUITE.ENV_NAMES))
-    if len(tasks) != 1:
-        raise ValueError(f"Expected a single-task run, found tasks {tasks}")
     splits = [(m, "train") for m in train_morphs]
     splits += [(m, "heldout") for m in cfg.MORPHBENCH.HELDOUT_MORPHOLOGIES]
 
@@ -120,18 +119,20 @@ def main() -> None:
     with args.out.open("w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=FIELDS)
         writer.writeheader()
-        for morph, split in splits:
-            row = {
-                "morph": morph,
-                "split": split,
-                **evaluate_morph(agent, ob_rms, tasks[0], morph, args),
-            }
-            writer.writerow(row)
-            f.flush()
-            print(
-                f"{split:8s} {morph:14s} success {row['success_rate']:.2f} "
-                f"final dist {row['mean_final_distance_m']:.3f} m"
-            )
+        for task_idx, task in enumerate(tasks):
+            for morph, split in splits:
+                row = {
+                    "task": task,
+                    "morph": morph,
+                    "split": split,
+                    **evaluate_morph(agent, ob_rms, task, task_idx, morph, args),
+                }
+                writer.writerow(row)
+                f.flush()
+                print(
+                    f"{task:16s} {split:8s} {morph:14s} success {row['success_rate']:.2f} "
+                    f"final dist {row['mean_final_distance_m']:.3f} m"
+                )
 
 
 if __name__ == "__main__":

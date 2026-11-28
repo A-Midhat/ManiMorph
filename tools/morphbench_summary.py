@@ -1,4 +1,4 @@
-"""Summarise <campaign>/<task>/<method>/seed_*/eval.csv into per-method train/held-out success.
+"""Summarise <campaign>/<label>/<method>/seed_*/eval.csv into per-task, per-method train/held-out success.
 
 Usage: python tools/morphbench_summary.py <campaign_dir> [--out summary.csv]
 """
@@ -21,15 +21,18 @@ def parse_args() -> argparse.Namespace:
 
 
 def seed_means(campaign_dir: Path) -> dict:
-    """Mean of each metric over morphologies, per (task, method, split, seed)."""
+    """Mean of each metric over morphologies per (task, method, split, seed); old single-task CSVs use the run label."""
     means = {}
     for path in sorted(campaign_dir.glob("*/*/seed_*/eval.csv")):
-        task, method, seed = path.parts[-4], path.parts[-3], path.parts[-2]
+        label, method, seed = path.parts[-4], path.parts[-3], path.parts[-2]
         rows = list(csv.DictReader(path.open()))
-        for split in sorted({r["split"] for r in rows}):
-            split_rows = [r for r in rows if r["split"] == split]
+        groups = defaultdict(list)
+        for r in rows:
+            task = f"{label}:{r['task']}" if r.get("task") else label
+            groups[(task, r["split"])].append(r)
+        for (task, split), group in sorted(groups.items()):
             means[(task, method, split, seed)] = {
-                m: float(np.mean([float(r[m]) for r in split_rows])) for m in METRICS
+                m: float(np.mean([float(r[m]) for r in group])) for m in METRICS
             }
     return means
 
@@ -56,7 +59,7 @@ def main() -> None:
         raise SystemExit(f"No eval.csv files under {args.campaign_dir}")
     for r in rows:
         print(
-            f"{r['task']:6s} {r['method']:16s} {r['split']:8s} n={r['seeds']} "
+            f"{r['task']:28s} {r['method']:16s} {r['split']:8s} n={r['seeds']} "
             f"success {r['success_rate_mean']:.3f} ± {r['success_rate_std']:.3f}  "
             f"final dist {r['mean_final_distance_m_mean']:.3f} m"
         )
