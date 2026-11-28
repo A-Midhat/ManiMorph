@@ -75,6 +75,8 @@ export MUJOCO_GL=osmesa
 # One BLAS/OpenMP thread per env worker; 32 workers already fill the CPUs.
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 export PYTHONUNBUFFERED=1
+# The venv may be an editable install of another checkout; import this one.
+export PYTHONPATH="$REPO_ROOT${PYTHONPATH:+:$PYTHONPATH}"
 export WANDB_DIR="$OUT_DIR/wandb"
 export WANDB_CONSOLE=off
 export WANDB_DISABLE_CODE=true
