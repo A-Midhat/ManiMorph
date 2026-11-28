@@ -108,6 +108,16 @@ _C.ROBOSUITE.PICKPLACE_CURRICULUM_MIN_ITERS = 200 # min iters before advancing
 _C.ROBOSUITE.PICKPLACE_LENIENT_RADIUS = 0.15     # Stage 2: success if within this dist
 _C.ROBOSUITE.PICKPLACE_DROP_HEIGHT = 0.10         # Stage 1: min lift height before release
 
+# MorphBench (Lynx-arm morphologies, github.com/zuxinrui/MorphBench) tasks, used
+# when ROBOSUITE.ENV_NAMES entries start with "MorphBench" and
+# TRAINING_MORPHOLOGIES name morph yamls (e.g. "morph_001").
+_C.MORPHBENCH = CN()
+_C.MORPHBENCH.ROOT = "${MORPHBENCH_ROOT}"
+_C.MORPHBENCH.MORPH_DIR = "models/morphbench20/morphologies"
+_C.MORPHBENCH.TARGET_SAMPLING = "kinematic_sampling"
+# Morphologies excluded from training, evaluated zero-shot.
+_C.MORPHBENCH.HELDOUT_MORPHOLOGIES = []
+
 _C.ROBOSUITE.OBJECTS = CN()
 _C.ROBOSUITE.OBJECTS.CUBE_SCALE = 1.0 # FOR CUSTOM ENV
 _C.ROBOSUITE.OBJECTS.CUBE_FRICTION = None # (Sliding, Torsional, Rolling) (0.5 to 1.2, 0.005, 0.0001)

@@ -48,7 +48,6 @@ def calculate_max_limbs_joints_robosuite():
         "ignore_done": True, "use_camera_obs": False, 
         "control_freq": 20, "horizon": 10
         }
-    max_l, max_j = ru.max_limbs_joints(morphs,  env_names, controllers, common_args)
     # HARD CODED: 
     # limbs calc (base + joints + gripper) i.e. Panda becomes 9 instead of just 7 
     # robosuite actions depends on the controller , i.e. osc_pose 6 + gripper dim, joint_velocisity 7 + gripper
@@ -57,6 +56,8 @@ def calculate_max_limbs_joints_robosuite():
     # else we would use node cetnric and it already has act masking built with in (robosuite_wrappers.py)
     
     if cfg.MODEL.TYPE == "mlp":
+        # Node-centric models pad to the configured MAX_LIMBS/MAX_JOINTS instead.
+        max_l, max_j = ru.max_limbs_joints(morphs,  env_names, controllers, common_args)
         if len(morphs) == 1 and isinstance(morphs[0], (list, tuple)):
             # no need for padding for SR
             # also we remove the base from the strucure 

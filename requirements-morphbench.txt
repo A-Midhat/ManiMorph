@@ -1,0 +1,8 @@
+# Extra runtime packages for MorphBench tasks, installed on top of
+# requirements-cluster.txt by scripts/cluster/setup_env_morphbench.sh.
+dm-control==1.0.28
+gymnasium==1.4.0
+labmaze==1.0.6
+multipledispatch==1.0.0
+omegaconf==2.3.1
+pyrr==0.10.3

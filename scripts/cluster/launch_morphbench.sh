@@ -1,0 +1,121 @@
+#!/bin/bash
+
+# Submit the MorphBench reach matrix: methods x seeds, one Slurm job each.
+# Resources must be given explicitly; size them from sacct on a smoke job.
+
+set -euo pipefail
+
+REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
+cd "$REPO_ROOT"
+
+METHODS=(manimorph modumorph metamorph manimorph_rodri)
+SEEDS=(1409 2008 3296)
+
+DRY_RUN=false
+SMOKE=false
+FILTER_METHOD=""
+FILTER_SEED=""
+RUN_ID=""
+ACCOUNT="def-gberseth"
+GRES=""
+CPUS=""
+MEM=""
+TIME=""
+WANDB_MODE_REQUEST="offline"
+
+usage() {
+    cat <<'EOF'
+Usage: bash scripts/cluster/launch_morphbench.sh --gres G --cpus N --mem M --time T [options]
+
+  --gres RESOURCE     Slurm GPU request (e.g. gpu:a100_3g.20gb:1), or "none"
+  --cpus N            CPUs per job (32 env workers run 2 per CPU at 16)
+  --mem SIZE          Memory per job (e.g. 8G)
+  --time D-HH:MM:SS   Walltime per job
+  --method NAME       One of: manimorph modumorph metamorph manimorph_rodri
+  --seed SEED         One of: 1409 2008 3296
+  --run-id ID         Campaign identifier (default: morphbench_<utc>_<commit>)
+  --account NAME      Slurm account (default: def-gberseth)
+  --wandb-mode MODE   offline (default) or disabled
+  --smoke             Tiny training budget, first seed only
+  --dry-run           Print the jobs without submitting
+
+Set MANIMORPH_TRAIN_OPTS="KEY VALUE ..." to pass extra config overrides to every job.
+EOF
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --gres) GRES=$2; shift 2 ;;
+        --cpus) CPUS=$2; shift 2 ;;
+        --mem) MEM=$2; shift 2 ;;
+        --time) TIME=$2; shift 2 ;;
+        --method) FILTER_METHOD=$2; shift 2 ;;
+        --seed) FILTER_SEED=$2; shift 2 ;;
+        --run-id) RUN_ID=$2; shift 2 ;;
+        --account) ACCOUNT=$2; shift 2 ;;
+        --wandb-mode) WANDB_MODE_REQUEST=$2; shift 2 ;;
+        --smoke) SMOKE=true; shift ;;
+        --dry-run) DRY_RUN=true; shift ;;
+        -h|--help) usage; exit 0 ;;
+        *) echo "Unknown argument: $1" >&2; usage >&2; exit 1 ;;
+    esac
+done
+
+for required in GRES CPUS MEM TIME; do
+    if [ -z "${!required}" ]; then
+        echo "--${required,,} is required" >&2
+        usage >&2
+        exit 1
+    fi
+done
+if [ -n "$FILTER_METHOD" ] && [ ! -f "configs/morphbench/${FILTER_METHOD}_reach.yaml" ]; then
+    echo "Unknown method: $FILTER_METHOD" >&2
+    exit 1
+fi
+
+COMMIT=$(git rev-parse HEAD)
+RUN_ID=${RUN_ID:-morphbench$([ "$SMOKE" = true ] && echo -smoke)_$(date -u +%Y%m%dT%H%M%SZ)_$(git rev-parse --short=10 HEAD)}
+if ! [[ "$RUN_ID" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    echo "Run ID may contain only letters, numbers, dot, underscore and hyphen" >&2
+    exit 1
+fi
+
+if [ "$DRY_RUN" = false ]; then
+    if ! git diff --quiet || ! git diff --cached --quiet; then
+        echo "Refusing to submit from a dirty tracked worktree" >&2
+        exit 1
+    fi
+    : "${SCRATCH:?run this on a cluster login node}"
+    : "${MORPHBENCH_ROOT:?export MORPHBENCH_ROOT to the pinned MorphBench checkout}"
+    if [ ! -f "$MORPHBENCH_ROOT/COMMIT" ]; then
+        echo "MorphBench checkout has no COMMIT file: $MORPHBENCH_ROOT" >&2
+        exit 1
+    fi
+fi
+
+mkdir -p logs/submissions
+MANIFEST="logs/submissions/${RUN_ID}.tsv"
+[ "$DRY_RUN" = false ] && printf 'job_id\trun_id\tmethod\tseed\tgres\tcpus\tmem\ttime\n' > "$MANIFEST"
+
+SBATCH_RESOURCES=(--account "$ACCOUNT" --cpus-per-task "$CPUS" --mem "$MEM" --time "$TIME")
+[ "$GRES" != "none" ] && SBATCH_RESOURCES+=(--gres "$GRES")
+
+for method in "${METHODS[@]}"; do
+    [ -n "$FILTER_METHOD" ] && [ "$method" != "$FILTER_METHOD" ] && continue
+    for seed in "${SEEDS[@]}"; do
+        [ -n "$FILTER_SEED" ] && [ "$seed" != "$FILTER_SEED" ] && continue
+        [ "$SMOKE" = true ] && [ -z "$FILTER_SEED" ] && [ "$seed" != "${SEEDS[0]}" ] && continue
+        config="configs/morphbench/${method}_reach.yaml"
+        cmd=(sbatch --parsable "${SBATCH_RESOURCES[@]}" --job-name "mb-${method}-s${seed}"
+             --export "ALL,MANIMORPH_REPO_ROOT=$REPO_ROOT,EXPECTED_GIT_COMMIT=$COMMIT,MANIMORPH_SMOKE=$([ "$SMOKE" = true ] && echo 1 || echo 0),WANDB_MODE_REQUEST=$WANDB_MODE_REQUEST,MANIMORPH_TRAIN_OPTS=${MANIMORPH_TRAIN_OPTS:-}"
+             scripts/cluster/submit_morphbench_job.sh "$config" "$seed" "$RUN_ID")
+        if [ "$DRY_RUN" = true ]; then
+            echo "${cmd[*]}"
+        else
+            job_id=$("${cmd[@]}")
+            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$job_id" "$RUN_ID" "$method" "$seed" "$GRES" "$CPUS" "$MEM" "$TIME" >> "$MANIFEST"
+            echo "Submitted $job_id: $method seed $seed"
+        fi
+    done
+done
+echo "Run ID: $RUN_ID"

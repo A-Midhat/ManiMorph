@@ -1,0 +1,68 @@
+"""MorphBench adapter checks; needs a MorphBench checkout at $MORPHBENCH_ROOT."""
+
+import os
+
+import numpy as np
+import pytest
+
+pytestmark = pytest.mark.skipif(
+    not os.environ.get("MORPHBENCH_ROOT"), reason="MORPHBENCH_ROOT not set"
+)
+
+CONFIG = "configs/morphbench/manimorph_reach.yaml"
+# One morphology per joint count present in MorphBench (4, 5, 6 active joints).
+MORPHS = {"morph_001": 4, "morph_003": 5, "morph_013": 6}
+
+
+@pytest.fixture(scope="module", autouse=True)
+def morphbench_cfg():
+    from metamorph.config import cfg
+
+    cfg.merge_from_file(CONFIG)
+    cfg.MORPHBENCH.ROOT = os.environ["MORPHBENCH_ROOT"]
+    return cfg
+
+
+@pytest.mark.parametrize("morph", MORPHS)
+def test_reward_distance_matches_observed_geometry(morph):
+    from metamorph.envs.wrappers.morphbench_wrappers import MorphBenchEnvWrapper
+
+    env = MorphBenchEnvWrapper("MorphBenchReach", [morph])
+    env.reset(seed=0)
+    rng = np.random.default_rng(0)
+    for _ in range(5):
+        obs, _, _, info = env.step(rng.uniform(-1, 1, env.action_space.shape))
+        expected = np.linalg.norm(obs["eef_to_target_pos"])
+        assert info["distance_to_target"] == pytest.approx(expected, abs=1e-5)
+
+
+@pytest.mark.parametrize("morph, num_joints", MORPHS.items())
+def test_node_graph_is_a_kinematic_chain(morph, num_joints):
+    from metamorph.algos.ppo.envs import _build_inner_robosuite_stack
+
+    env = _build_inner_robosuite_stack(
+        {"env_name": "MorphBenchReach", "robot_names": [morph]}
+    )
+    obs = env.reset()
+    num_nodes = num_joints + 2  # base, one node per joint, end effector
+    edges = obs["edges"].reshape(-1, 2)[: num_nodes - 1].astype(int)
+    assert edges.tolist() == [[child, child - 1] for child in range(1, num_nodes)]
+    assert int((~obs["act_padding_mask"]).sum()) == num_joints
+
+
+def test_reachable_targets_match_morphbench_constructor():
+    import contextlib
+
+    from metamorph.envs.wrappers import morphbench_wrappers as mw
+
+    lynx_cfg = mw.build_lynx_config("MorphBenchReach", "morph_001")
+    lynx_cfg.TrainConfig.target_pos_sampling_method = mw.KINEMATIC
+    np.random.seed(0)
+    with contextlib.chdir(mw.morphbench_root()):
+        reference = mw._import_lynx_env_class("MorphBenchReach")(lynx_cfg)
+    np.random.seed(0)
+    mw._LYNX_ENV_CACHE.pop(("MorphBenchReach", "morph_001"), None)
+    adapted = mw.get_lynx_env("MorphBenchReach", "morph_001")
+    np.testing.assert_array_equal(
+        reference.kinematic_reachable_points, adapted.kinematic_reachable_points
+    )
