@@ -357,6 +357,10 @@ _C.PPO = CN()
 # Discount factor for rewards
 _C.PPO.GAMMA = 0.99
 
+# Scale rewards by a separate running return std per task (info["task_name"]),
+# so one task's reward magnitude cannot swamp another's in multi-task training
+_C.PPO.PER_TASK_RETURN_NORM = False
+
 # GAE lambda parameter
 _C.PPO.GAE_LAMBDA = 0.95
 

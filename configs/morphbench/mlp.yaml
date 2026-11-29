@@ -27,6 +27,7 @@ MODEL:
 
 # Hyperparameters as configs/robosuite_baseline/*.yaml; 10M steps as the paper's SRST line.
 PPO:
+  PER_TASK_RETURN_NORM: True
   MAX_STATE_ACTION_PAIRS: 1e7
   TIMESTEPS: 2560
   NUM_ENVS: 8
