@@ -66,6 +66,87 @@ def _wipe_object_values(lynx, eef_pos: np.ndarray, task_obs: np.ndarray) -> dict
     }
 
 
+# Weights of MorphBench's IsaacLab push reward (push_env_cfg.PushGoalRewardsCfg, used by
+# Lynx-Push-Cube-v0); action_rate and joint_vel step up after its curriculum's 10k env steps.
+ISAAC_PUSH_WEIGHTS = {
+    "ee_box_dist": -0.2,
+    "ee_box_fine": 0.1,
+    "box_target_dist": -0.3,
+    "action_l2": -0.001,
+    "success": 20.0,
+    "undesired_contact": -5.0,
+}
+ISAAC_PUSH_CURRICULUM = {"action_rate": (-0.001, -0.1), "joint_vel": (-1e-4, -0.1)}
+ISAAC_PUSH_CURRICULUM_STEPS = 10000
+ISAAC_PUSH_FINE_STD = 0.05  # m
+ISAAC_PUSH_CONTACT_FORCE = 1.0  # N
+PUSH_SUCCESS_POS = 0.03  # m
+PUSH_SUCCESS_ORI = np.radians(10.0)
+# Env steps taken in this worker process, for the IsaacLab push curriculum.
+_PUSH_STEPS = 0
+
+
+def _push_contact_bodies(lynx) -> frozenset:
+    """Ids of robot bodies whose contacts IsaacLab's push penalises: all but the end effector and its link."""
+    if not hasattr(lynx, "_manimorph_contact_bodies"):
+        model = lynx.model
+        base = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, BASE_BODY)
+        eef = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, EEF_BODY)
+        robot = set()
+        for body in range(model.nbody):
+            ancestor = body
+            while ancestor not in (0, base):
+                ancestor = model.body_parentid[ancestor]
+            if ancestor == base:
+                robot.add(body)
+        lynx._manimorph_contact_bodies = frozenset(robot - {eef, model.body_parentid[eef]})
+    return lynx._manimorph_contact_bodies
+
+
+def _undesired_push_contact(lynx) -> bool:
+    """True if a penalised robot body touches anything with more than 1 N."""
+    model, data = lynx.model, lynx.data
+    bodies = _push_contact_bodies(lynx)
+    force = np.zeros(6)
+    for i, contact in enumerate(data.contact[: data.ncon]):
+        if model.geom_bodyid[contact.geom1] in bodies or model.geom_bodyid[contact.geom2] in bodies:
+            mujoco.mj_contactForce(model, data, i, force)
+            if np.linalg.norm(force[:3]) > ISAAC_PUSH_CONTACT_FORCE:
+                return True
+    return False
+
+
+def isaac_push_reward(lynx, action: np.ndarray, prev_action: np.ndarray, terminated: bool) -> float:
+    """MorphBench's IsaacLab push reward on the MuJoCo push env, plus its MuJoCo out-of-range penalty.
+
+    The penalty stays because the MuJoCo scene has no floor below the table, where IsaacLab has one.
+    """
+    data = lynx.data
+    box_pos = data.xpos[lynx._box_body_id]
+    ee_box = float(np.linalg.norm(box_pos - data.site_xpos[lynx.robot.get_info()[2]]))
+    box_target = float(np.linalg.norm(box_pos - lynx.target_pos))
+    at_goal = (
+        np.linalg.norm(box_pos[:2] - lynx.target_pos[:2]) < PUSH_SUCCESS_POS
+        and lynx._orientation_error(data.xquat[lynx._box_body_id], lynx.target_quat) < PUSH_SUCCESS_ORI
+    )
+    late = _PUSH_STEPS > ISAAC_PUSH_CURRICULUM_STEPS
+    action_rate_w, joint_vel_w = (ISAAC_PUSH_CURRICULUM[k][late] for k in ("action_rate", "joint_vel"))
+    w = ISAAC_PUSH_WEIGHTS
+    reward = (
+        w["ee_box_dist"] * ee_box
+        + w["ee_box_fine"] * (1.0 - np.tanh(ee_box / ISAAC_PUSH_FINE_STD))
+        + w["box_target_dist"] * box_target
+        + w["action_l2"] * float(np.sum(action**2))
+        + action_rate_w * float(np.sum((action - prev_action) ** 2))
+        + joint_vel_w * float(np.sum(data.qvel[lynx.robot._controlled_joint_qvel_ids] ** 2))
+        + w["success"] * at_goal
+        + w["undesired_contact"] * _undesired_push_contact(lynx)
+    )
+    if terminated:
+        reward += lynx.reward_weights["termination"]
+    return reward
+
+
 # Per task:
 # - object_obs: canonical object keys that RobosuiteNodeCentricObservation parses, in
 #   ``object-state`` order. Push maps the box to the target slots (as the cube in Lift)
@@ -473,6 +554,8 @@ class MorphBenchEnvWrapper(RobosuiteEnvWrapper):
         if controller not in (JOINT_CONTROLLER, CARTESIAN_CONTROLLER):
             raise ValueError(f"MorphBench supports {JOINT_CONTROLLER} and {CARTESIAN_CONTROLLER}, got {controller}")
         self.controller_names = [controller]
+        if cfg.MORPHBENCH.PUSH_REWARD not in ("mujoco", "isaac"):
+            raise ValueError(f"MORPHBENCH.PUSH_REWARD must be mujoco or isaac, got {cfg.MORPHBENCH.PUSH_REWARD}")
         self.loaded_controller_names = [controller]
 
         self.lynx = get_lynx_env(env_name, self.morph)
@@ -585,6 +668,7 @@ class MorphBenchEnvWrapper(RobosuiteEnvWrapper):
         if self._ik is not None and self._ik.home_quat is None:
             self._ik.capture_home()
         self._elapsed_steps = 0
+        self._prev_action = np.zeros(self.action_space.shape, dtype=np.float32)
         return self._observation(lynx_obs)
 
     def step(self, action):
@@ -597,6 +681,11 @@ class MorphBenchEnvWrapper(RobosuiteEnvWrapper):
             command = (command / max(1.0, np.max(np.abs(command) / self._command_scale))).astype(np.float32)
         lynx_obs, reward, terminated, truncated, lynx_info = self.lynx.step(command)
         self._elapsed_steps += 1
+        if self.env_name == "MorphBenchPush" and cfg.MORPHBENCH.PUSH_REWARD == "isaac":
+            global _PUSH_STEPS
+            _PUSH_STEPS += 1
+            reward = isaac_push_reward(self.lynx, action, self._prev_action, terminated)
+        self._prev_action = action
         done = bool(terminated or truncated)
         obs = self._observation(lynx_obs)
         distance_key = self._task["distance_key"]

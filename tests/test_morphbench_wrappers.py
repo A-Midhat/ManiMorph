@@ -229,3 +229,62 @@ def test_cartesian_hand_node_carries_the_three_action_scalars(cartesian_cfg):
     unmasked = np.flatnonzero(~obs["act_padding_mask"])
     hand_node = 6 + 1  # base, six joint links, then the hand
     np.testing.assert_array_equal(unmasked, hand_node * 3 + np.arange(3))
+
+
+def _place_box(lynx, xy, quat):
+    """Puts the push box at a table-height XY pose and recomputes the scene."""
+    import mujoco
+
+    adr = lynx._box_qpos_adr
+    lynx.data.qpos[adr : adr + 3] = [*xy, lynx.target_pos[2]]
+    lynx.data.qpos[adr + 3 : adr + 7] = quat
+    lynx.data.qvel[lynx._box_qvel_adr : lynx._box_qvel_adr + 6] = 0.0
+    mujoco.mj_forward(lynx.model, lynx.data)
+
+
+def test_isaac_push_reward_terms():
+    from metamorph.envs.wrappers import morphbench_wrappers as mw
+
+    with overridden_cfg("MORPHBENCH.PUSH_REWARD", "isaac"):
+        env = mw.MorphBenchEnvWrapper("MorphBenchPush", ["morph_010"])
+        env.reset(seed=0)
+        lynx = env.lynx
+        zero = np.zeros(env.action_space.shape, dtype=np.float32)
+        terms = dict(action=zero, prev_action=zero, terminated=False)
+
+        _place_box(lynx, lynx.target_pos[:2], lynx.target_quat)
+        at_goal = mw.isaac_push_reward(lynx, **terms)
+        _place_box(lynx, lynx.target_pos[:2] + [0.1, 0.0], lynx.target_quat)
+        off_goal = mw.isaac_push_reward(lynx, **terms)
+        # Moving the box 10 cm off the goal drops the success bonus and adds 0.3 * 0.1 of distance penalty;
+        # the end-effector terms change with it.
+        ee = lynx.data.site_xpos[lynx.robot.get_info()[2]]
+        ee_terms = lambda box: -0.2 * np.linalg.norm(box - ee) + 0.1 * (1 - np.tanh(np.linalg.norm(box - ee) / 0.05))
+        box_off = lynx.target_pos + [0.1, 0.0, 0.0]
+        expected_gap = 20.0 + 0.3 * 0.1 + ee_terms(lynx.target_pos) - ee_terms(box_off)
+        assert at_goal - off_goal == pytest.approx(expected_gap, abs=1e-3)
+        assert mw.isaac_push_reward(lynx, zero, zero, True) == pytest.approx(off_goal - 50.0)
+        one = np.ones_like(zero)
+        assert mw.isaac_push_reward(lynx, one, zero, False) < off_goal
+
+
+def test_isaac_push_contact_penalty_spares_the_end_effector_and_its_link():
+    import mujoco
+
+    from metamorph.envs.wrappers import morphbench_wrappers as mw
+
+    env = mw.MorphBenchEnvWrapper("MorphBenchPush", ["morph_010"])
+    env.reset(seed=0)
+    model = env.lynx.model
+    names = {mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, b) for b in mw._push_contact_bodies(env.lynx)}
+    assert "lynx_base" in names and "joint1" in names
+    assert names.isdisjoint({"ee_cylinder", "joint6", "push_box", "world", "target_viz"})
+
+
+def test_push_reward_defaults_to_morphbench_mujoco_reward():
+    from metamorph.envs.wrappers.morphbench_wrappers import MorphBenchEnvWrapper
+
+    env = MorphBenchEnvWrapper("MorphBenchPush", ["morph_001"])
+    env.reset(seed=0)
+    _, reward, _, info = env.step(np.zeros(env.action_space.shape))
+    assert reward == pytest.approx(info["raw_reward"]) and reward > 5.0

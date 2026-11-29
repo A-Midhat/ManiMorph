@@ -128,6 +128,8 @@ _C.MORPHBENCH.HOME_POSES_FILE = "configs/morphbench/home_poses.json"
 _C.MORPHBENCH.BOX_SCALE = 1.0
 _C.MORPHBENCH.BOX_DENSITY_SCALE = 1.0
 _C.MORPHBENCH.BOX_FRICTION_SCALE = 1.0
+# Push reward: "mujoco" (MorphBench's MuJoCo env) or "isaac" (its IsaacLab Lynx-Push-Cube-v0 terms)
+_C.MORPHBENCH.PUSH_REWARD = "mujoco"
 
 _C.ROBOSUITE.OBJECTS = CN()
 _C.ROBOSUITE.OBJECTS.CUBE_SCALE = 1.0 # FOR CUSTOM ENV
