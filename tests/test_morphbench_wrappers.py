@@ -204,7 +204,10 @@ def cartesian_cfg():
 
 @pytest.mark.parametrize("morph", MORPHS)
 def test_cartesian_actions_steer_the_tip_from_the_home_pose(morph, cartesian_cfg):
-    from metamorph.envs.wrappers.morphbench_wrappers import MorphBenchEnvWrapper, home_pose_deg
+    from metamorph.envs.wrappers.morphbench_wrappers import (
+        MorphBenchEnvWrapper,
+        home_pose_deg,
+    )
 
     env = MorphBenchEnvWrapper("MorphBenchPush", [morph], ["OSC_POSITION"])
     assert env.action_space.shape == (3,)
@@ -250,7 +253,7 @@ def test_isaac_push_reward_terms():
         env.reset(seed=0)
         lynx = env.lynx
         zero = np.zeros(env.action_space.shape, dtype=np.float32)
-        terms = dict(action=zero, prev_action=zero, terminated=False)
+        terms = {"action": zero, "prev_action": zero, "terminated": False}
 
         _place_box(lynx, lynx.target_pos[:2], lynx.target_quat)
         at_goal = mw.isaac_push_reward(lynx, **terms)

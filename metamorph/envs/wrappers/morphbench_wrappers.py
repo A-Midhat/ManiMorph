@@ -16,7 +16,10 @@ from gym.spaces import Box, Dict
 from robosuite.utils.binding_utils import MjModel
 
 from metamorph.config import cfg, get_list_cfg
-from metamorph.envs.wrappers.robosuite_wrappers import OSC_HAND_DIMS, RobosuiteEnvWrapper
+from metamorph.envs.wrappers.robosuite_wrappers import (
+    OSC_HAND_DIMS,
+    RobosuiteEnvWrapper,
+)
 
 MORPHBENCH_PREFIX = "MorphBench"
 BASE_BODY = "lynx_base"
