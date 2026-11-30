@@ -196,6 +196,31 @@ def test_wipe_resets_home_after_motion_and_tracks_remaining_markers():
     assert obs["proportion_wiped"][0] == pytest.approx(2 / lynx.num_markers)
 
 
+def test_wipe_board_perturbations_reach_the_sim():
+    import mujoco
+
+    from metamorph.envs.wrappers.morphbench_wrappers import (
+        MorphBenchEnvWrapper,
+        get_lynx_env,
+    )
+
+    nominal = get_lynx_env("MorphBenchWipe", "morph_013")
+    board = mujoco.mj_name2id(nominal.model, mujoco.mjtObj.mjOBJ_GEOM, "whiteboard_top")
+    nominal_friction = nominal.model.geom_friction[board][0]
+    nominal_z = nominal.model.geom_pos[board][2] + nominal.model.body_pos[nominal.model.geom_bodyid[board]][2]
+    opts = ("MORPHBENCH.BOARD_FRICTION_SCALE", 2.0, "MORPHBENCH.BOARD_HEIGHT_OFFSET", 0.02, "MORPHBENCH.NUM_MARKERS", 16)
+    with overridden_cfg(*opts):
+        env = MorphBenchEnvWrapper("MorphBenchWipe", ["morph_013"])
+        obs = env.reset()
+        env.step(np.zeros(env.action_space.shape))
+    model = env.lynx.model
+    assert model.geom_friction[board][0] == pytest.approx(2 * nominal_friction)
+    z = model.geom_pos[board][2] + model.body_pos[model.geom_bodyid[board]][2]
+    assert z == pytest.approx(nominal_z + 0.02)
+    assert env.lynx.num_markers == len(env.lynx._marker_body_ids) == 16
+    assert obs["proportion_wiped"][0] == 0.0
+
+
 @pytest.fixture
 def cartesian_cfg():
     with overridden_cfg("MORPHBENCH.HOME_POSE", "manipulable", "MODEL.TRANSFORMER.DECODER_OUT_DIM", 3) as cfg:

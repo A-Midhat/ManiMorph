@@ -128,6 +128,11 @@ _C.MORPHBENCH.HOME_POSES_FILE = "configs/morphbench/home_poses.json"
 _C.MORPHBENCH.BOX_SCALE = 1.0
 _C.MORPHBENCH.BOX_DENSITY_SCALE = 1.0
 _C.MORPHBENCH.BOX_FRICTION_SCALE = 1.0
+# Wipe board perturbations for object-generalisation evals: friction scale, height offset (m,
+# along world z) and marker count (0 keeps MorphBench's default)
+_C.MORPHBENCH.BOARD_FRICTION_SCALE = 1.0
+_C.MORPHBENCH.BOARD_HEIGHT_OFFSET = 0.0
+_C.MORPHBENCH.NUM_MARKERS = 0
 # Push reward: "mujoco" (MorphBench's MuJoCo env) or "isaac" (its IsaacLab Lynx-Push-Cube-v0 terms)
 _C.MORPHBENCH.PUSH_REWARD = "mujoco"
 

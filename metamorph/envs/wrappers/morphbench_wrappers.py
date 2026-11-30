@@ -175,6 +175,31 @@ def _scale_push_box(lynx_cfg) -> None:
     push.box_friction = float(push.box_friction) * cfg.MORPHBENCH.BOX_FRICTION_SCALE
 
 
+def _perturb_wipe_board(lynx_cfg) -> None:
+    """Applies MORPHBENCH.BOARD_* and NUM_MARKERS to the board in a MorphBench wipe config."""
+    wipe = lynx_cfg.MorphConfig.wipe_dict
+    wipe.board_friction = [float(wipe.board_friction[0]) * cfg.MORPHBENCH.BOARD_FRICTION_SCALE] + [
+        float(x) for x in wipe.board_friction[1:]
+    ]
+    center = [float(x) for x in wipe.board_center_xyz]
+    wipe.board_center_xyz = center[:2] + [center[2] + cfg.MORPHBENCH.BOARD_HEIGHT_OFFSET]
+    if cfg.MORPHBENCH.NUM_MARKERS > 0:
+        wipe.num_markers = cfg.MORPHBENCH.NUM_MARKERS
+
+
+def _object_perturbation() -> tuple:
+    """The MORPHBENCH object-perturbation settings a built Lynx env depends on."""
+    m = cfg.MORPHBENCH
+    return (
+        m.BOX_SCALE,
+        m.BOX_DENSITY_SCALE,
+        m.BOX_FRICTION_SCALE,
+        m.BOARD_FRICTION_SCALE,
+        m.BOARD_HEIGHT_OFFSET,
+        m.NUM_MARKERS,
+    )
+
+
 TASKS = {
     "MorphBenchReach": {
         "config": "configs/sim_reach.yaml",
@@ -224,11 +249,11 @@ TASKS = {
         "reach_fixes": False,
         "set_reset_pose": True,
         "train_overrides": {},
-        "config_hook": None,
+        "config_hook": _perturb_wipe_board,
     },
 }
 
-# Built MorphBench envs, keyed by (task, morph). One cache per worker process:
+# Built MorphBench envs, keyed by (task, morph, object perturbation). One cache per worker process:
 # RobosuiteSampleWrapper rebuilds its stack on every reset, and building a Lynx
 # MJCF plus its reachable-target set is far slower than an episode.
 _LYNX_ENV_CACHE = {}
@@ -392,8 +417,7 @@ def _lynx_rng():
 
 
 def get_lynx_env(task: str, morph: str):
-    box = (cfg.MORPHBENCH.BOX_SCALE, cfg.MORPHBENCH.BOX_DENSITY_SCALE, cfg.MORPHBENCH.BOX_FRICTION_SCALE)
-    key = (task, morph, box)
+    key = (task, morph, _object_perturbation())
     if key not in _LYNX_ENV_CACHE:
         from omegaconf import OmegaConf  # MorphBench-only dependency
 

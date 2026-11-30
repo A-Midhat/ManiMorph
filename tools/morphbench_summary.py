@@ -11,7 +11,15 @@ from pathlib import Path
 import numpy as np
 
 METRICS = ("success_rate", "mean_final_distance_m")
-BOX_SCALES = ("box_scale", "box_density_scale", "box_friction_scale")
+# Object-perturbation columns with their nominal values and short labels.
+PERTURBATIONS = (
+    ("box_scale", 1.0, "box"),
+    ("box_density_scale", 1.0, "density"),
+    ("box_friction_scale", 1.0, "friction"),
+    ("board_friction_scale", 1.0, "board_friction"),
+    ("board_height_offset_m", 0.0, "board_dz"),
+    ("num_markers", 0.0, "markers"),
+)
 
 
 def parse_args() -> argparse.Namespace:
@@ -25,11 +33,11 @@ def parse_args() -> argparse.Namespace:
 
 
 def task_key(label: str, row: dict) -> str:
-    """Run label, task and any non-nominal box scales; old single-task CSVs have only the label."""
+    """Run label, task and any non-nominal perturbations; old single-task CSVs have only the label."""
     key = f"{label}:{row['task']}" if row.get("task") else label
-    scales = [float(row.get(s) or 1.0) for s in BOX_SCALES]
-    if scales != [1.0, 1.0, 1.0]:
-        key += ":box{:g}/density{:g}/friction{:g}".format(*scales)
+    values = [(name, float(row.get(col) or nominal), nominal) for col, nominal, name in PERTURBATIONS]
+    if any(v != nominal for _, v, nominal in values):
+        key += ":" + "/".join(f"{name}{v:g}" for name, v, nominal in values if v != nominal)
     return key
 
 

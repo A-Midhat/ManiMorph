@@ -25,6 +25,9 @@ FIELDS = [
     "box_scale",
     "box_density_scale",
     "box_friction_scale",
+    "board_friction_scale",
+    "board_height_offset_m",
+    "num_markers",
 ]
 
 
@@ -62,6 +65,15 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--box_friction_scale", default=1.0, type=float, help="Push box friction scale"
+    )
+    parser.add_argument(
+        "--board_friction_scale", default=1.0, type=float, help="Wipe board friction scale"
+    )
+    parser.add_argument(
+        "--board_height_offset", default=0.0, type=float, help="Wipe board height offset (m)"
+    )
+    parser.add_argument(
+        "--num_markers", default=0, type=int, help="Wipe marker count (0: MorphBench default)"
     )
     parser.add_argument(
         "--out", required=True, type=Path, help="CSV file for per-morphology metrics"
@@ -124,6 +136,9 @@ def main() -> None:
     cfg.MORPHBENCH.BOX_SCALE = args.box_scale
     cfg.MORPHBENCH.BOX_DENSITY_SCALE = args.box_density_scale
     cfg.MORPHBENCH.BOX_FRICTION_SCALE = args.box_friction_scale
+    cfg.MORPHBENCH.BOARD_FRICTION_SCALE = args.board_friction_scale
+    cfg.MORPHBENCH.BOARD_HEIGHT_OFFSET = args.board_height_offset
+    cfg.MORPHBENCH.NUM_MARKERS = args.num_markers
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
 
@@ -151,6 +166,9 @@ def main() -> None:
                     "box_scale": args.box_scale,
                     "box_density_scale": args.box_density_scale,
                     "box_friction_scale": args.box_friction_scale,
+                    "board_friction_scale": args.board_friction_scale,
+                    "board_height_offset_m": args.board_height_offset,
+                    "num_markers": args.num_markers,
                 }
                 writer.writerow(row)
                 f.flush()
