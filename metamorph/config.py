@@ -368,6 +368,10 @@ _C.PPO.GAMMA = 0.99
 # so one task's reward magnitude cannot swamp another's in multi-task training
 _C.PPO.PER_TASK_RETURN_NORM = False
 
+# Standardise advantages separately within each task (ROBOSUITE.ENV_NAMES entry) instead of
+# over the whole batch, so one task's advantage scale cannot swamp another's policy gradient
+_C.PPO.PER_TASK_ADV_NORM = False
+
 # GAE lambda parameter
 _C.PPO.GAE_LAMBDA = 0.95
 
