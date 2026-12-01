@@ -316,3 +316,42 @@ def test_push_reward_defaults_to_morphbench_mujoco_reward():
     env.reset(seed=0)
     _, reward, _, info = env.step(np.zeros(env.action_space.shape))
     assert reward == pytest.approx(info["raw_reward"]) and reward > 5.0
+
+
+@pytest.mark.parametrize("mode", ["morphbench", "decreasing", "off"])
+def test_reach_table_penalty_modes(mode):
+    from metamorph.envs.wrappers.morphbench_wrappers import (
+        MorphBenchEnvWrapper,
+        decreasing_table_cost,
+    )
+
+    with overridden_cfg("MORPHBENCH.REACH_TABLE_PENALTY", mode):
+        lynx = MorphBenchEnvWrapper("MorphBenchReach", ["morph_013"]).lynx
+    assert lynx.collision_detection == (mode != "off")
+    patched = getattr(lynx._check_self_collision_totable_soft, "func", None) is decreasing_table_cost
+    assert patched == (mode == "decreasing")
+
+
+def test_decreasing_table_cost_grows_as_joints_near_the_table():
+    from metamorph.envs.wrappers.morphbench_wrappers import (
+        MorphBenchEnvWrapper,
+        decreasing_table_cost,
+        table_joint_heights,
+    )
+
+    env = MorphBenchEnvWrapper("MorphBenchReach", ["morph_013"])
+    env.reset(seed=0)
+    lynx = env.lynx
+    base = list(lynx.body_pos)
+    lowest = table_joint_heights(lynx).min()
+    costs = {}
+    try:
+        for clearance in (0.14, 0.005):  # m from the lowest joint down to the table
+            lynx.body_pos[2] = base[2] + lowest - clearance
+            costs[clearance] = (decreasing_table_cost(lynx), type(lynx)._check_self_collision_totable_soft(lynx))
+    finally:
+        lynx.body_pos[:] = base
+    ours_far, theirs_far = costs[0.14]
+    ours_near, theirs_near = costs[0.005]
+    assert ours_near > ours_far and ours_near > 0.8
+    assert theirs_near < theirs_far

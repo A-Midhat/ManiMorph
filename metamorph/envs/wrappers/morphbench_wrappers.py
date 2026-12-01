@@ -301,6 +301,43 @@ class _CanonicalObsLayout:
         return super()._get_info(current_action, self._canonical_obs(observation))
 
 
+REACH_TABLE_JOINTS = ("joint3", "joint4", "joint5", "joint6")
+REACH_TABLE_SAFE_DISTANCE = 0.15  # m above the table top, MorphBench's soft table margin
+
+
+def table_joint_heights(lynx) -> np.ndarray:
+    """Heights (m) of joints 3-6 above the table top, looked up as MorphBench's table check does."""
+    m, d = lynx.model, lynx.data
+    heights = []
+    for name in REACH_TABLE_JOINTS:
+        site = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_SITE, name)
+        if site != -1:
+            heights.append(d.site_xpos[site][2])
+            continue
+        body = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, name)
+        if body != -1:
+            heights.append(d.xpos[body][2])
+    return np.array(heights) - float(lynx.body_pos[2])
+
+
+def decreasing_table_cost(lynx) -> float:
+    """Table cost summed over joints 3-6: 1 at or below the table, (1 - h / 0.15 m)^5 above it."""
+    heights = table_joint_heights(lynx)
+    above = np.clip(1.0 - heights / REACH_TABLE_SAFE_DISTANCE, 0.0, 1.0) ** 5
+    return float(np.where(heights <= 0, 1.0, above).sum())
+
+
+def _set_reach_table_penalty(lynx) -> None:
+    """Applies MORPHBENCH.REACH_TABLE_PENALTY to a built MorphBench reach env."""
+    mode = cfg.MORPHBENCH.REACH_TABLE_PENALTY
+    if mode == "off":
+        lynx.collision_detection = False
+    elif mode == "decreasing":
+        lynx._check_self_collision_totable_soft = functools.partial(decreasing_table_cost, lynx)
+    elif mode != "morphbench":
+        raise ValueError(f"Unknown MORPHBENCH.REACH_TABLE_PENALTY: {mode!r}")
+
+
 def _import_lynx_env_class(task: str):
     root = str(morphbench_root())
     if root not in sys.path:
@@ -417,7 +454,7 @@ def _lynx_rng():
 
 
 def get_lynx_env(task: str, morph: str):
-    key = (task, morph, _object_perturbation())
+    key = (task, morph, _object_perturbation(), cfg.MORPHBENCH.REACH_TABLE_PENALTY)
     if key not in _LYNX_ENV_CACHE:
         from omegaconf import OmegaConf  # MorphBench-only dependency
 
@@ -432,6 +469,8 @@ def get_lynx_env(task: str, morph: str):
         if TASKS[task]["set_reset_pose"]:
             robot._move_and_wait_admin = functools.partial(_set_joint_pose, robot)
         lynx_env.verbose_collisions = False
+        if task == "MorphBenchReach":
+            _set_reach_table_penalty(lynx_env)
         if TASKS[task]["reach_fixes"] and cfg.MORPHBENCH.TARGET_SAMPLING == KINEMATIC:
             with _lynx_rng():
                 _sample_reachable_targets(lynx_env, lynx_cfg)

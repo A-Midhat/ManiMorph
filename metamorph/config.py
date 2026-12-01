@@ -135,6 +135,9 @@ _C.MORPHBENCH.BOARD_HEIGHT_OFFSET = 0.0
 _C.MORPHBENCH.NUM_MARKERS = 0
 # Push reward: "mujoco" (MorphBench's MuJoCo env) or "isaac" (its IsaacLab Lynx-Push-Cube-v0 terms)
 _C.MORPHBENCH.PUSH_REWARD = "mujoco"
+# Reach table-collision term: "morphbench" (its soft cost, which grows with joint height up to
+# 15 cm above the table), "decreasing" (the same cost falling with height) or "off" (no collision terms)
+_C.MORPHBENCH.REACH_TABLE_PENALTY = "morphbench"
 
 _C.ROBOSUITE.OBJECTS = CN()
 _C.ROBOSUITE.OBJECTS.CUBE_SCALE = 1.0 # FOR CUSTOM ENV
