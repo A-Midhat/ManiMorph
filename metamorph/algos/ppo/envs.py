@@ -274,15 +274,7 @@ def make_vec_envs(
         print(f"[VecEnv] Using SubprocVecEnv (N={num_envs_run}, InSeries={cfg.VECENV.get('IN_SERIES', 1)})")
         envs = SubprocVecEnv(envs, in_series=cfg.VECENV.get("IN_SERIES", 1), context="fork")
     
-    if cfg.MODEL.OBS_TO_NORM == []:
-        print ('not use VecNorm')
-    else:
-        print ('use VecNorm')
-        envs = VecNormalize(
-            envs, gamma=cfg.PPO.GAMMA, training=training, ret=norm_rew,
-            obs_to_norm=cfg.MODEL.OBS_TO_NORM
-        )
-        print(f"[VecEnv] Applied VecNormalize for keys: {cfg.MODEL.OBS_TO_NORM}, training={training}, norm_rew={norm_rew}")
+    envs = wrap_vec_normalize(envs, training, norm_rew)
     # Convert NumPy observations/actions from VecEnv to PyTorch tensors
     envs = VecPyTorch(envs, device)
     
@@ -304,6 +296,20 @@ def make_vec_envs(
                  file_prefix=video_prefix,
              )
     return envs # Return the final wrapped VecEnv
+
+def wrap_vec_normalize(envs, training, norm_rew):
+    """Wraps envs in VecNormalize for MODEL.OBS_TO_NORM, or for per-task return scaling alone."""
+    norm_obs = cfg.MODEL.OBS_TO_NORM != []
+    per_task_returns = norm_rew and cfg.PPO.PER_TASK_RETURN_NORM
+    if not norm_obs and not per_task_returns:
+        print('not use VecNorm')
+        return envs
+    print(f"[VecEnv] Applied VecNormalize for keys: {cfg.MODEL.OBS_TO_NORM}, training={training}, norm_rew={norm_rew}")
+    return VecNormalize(
+        envs, ob=norm_obs, gamma=cfg.PPO.GAMMA, training=training, ret=norm_rew,
+        obs_to_norm=cfg.MODEL.OBS_TO_NORM
+    )
+
 
 def make_vec_envs_zs():
     device = torch.device(cfg.DEVICE)

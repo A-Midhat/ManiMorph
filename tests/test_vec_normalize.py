@@ -76,3 +76,17 @@ def test_per_task_norm_needs_task_name():
             venv.step_wait()
     finally:
         cfg.PPO.PER_TASK_RETURN_NORM = False
+
+
+def test_training_envs_scale_returns_per_task_without_observation_norm():
+    from metamorph.algos.ppo.envs import wrap_vec_normalize
+
+    saved = (list(cfg.MODEL.OBS_TO_NORM), cfg.PPO.PER_TASK_RETURN_NORM)
+    cfg.MODEL.OBS_TO_NORM, cfg.PPO.PER_TASK_RETURN_NORM = [], True
+    try:
+        train = wrap_vec_normalize(_FakeVecEnv(["Push", "Reach"]), training=True, norm_rew=True)
+        evaluation = wrap_vec_normalize(_FakeVecEnv(["Push", "Reach"]), training=False, norm_rew=False)
+    finally:
+        cfg.MODEL.OBS_TO_NORM, cfg.PPO.PER_TASK_RETURN_NORM = saved
+    assert isinstance(train, VecNormalize) and train.per_task_ret and train.ob_rms is None
+    assert not isinstance(evaluation, VecNormalize)
