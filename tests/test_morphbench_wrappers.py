@@ -355,3 +355,62 @@ def test_decreasing_table_cost_grows_as_joints_near_the_table():
     ours_near, theirs_near = costs[0.005]
     assert ours_near > ours_far and ours_near > 0.8
     assert theirs_near < theirs_far
+
+
+def test_node_context_scale_is_per_node_type_max_abs():
+    from metamorph.envs.wrappers.morphbench_wrappers import node_context_scale
+
+    arm = [0, 1, 0, 0, 3.0, 50.0]
+    obj = [0, 0, 0, 1, -0.5, 0.2]
+    padding = [0, 0, 0, 0, 0.0, 0.0]
+    contexts = np.array([[arm, obj, padding], [[0, 1, 0, 0, -1.0, 5.0], obj, padding]])
+    scale = node_context_scale(contexts)
+    assert scale.shape == (4, 6)
+    np.testing.assert_allclose(scale[1], [1, 1, 1, 1, 3.0, 50.0])
+    np.testing.assert_allclose(scale[3], [1, 1, 1, 1, 0.5, 0.2])
+    np.testing.assert_allclose(scale[0], np.ones(6))
+
+
+def test_scale_node_context_leaves_one_hot_and_padding_nodes():
+    from metamorph.envs.wrappers.morphbench_wrappers import scale_node_context
+
+    scale = np.ones((4, 6))
+    scale[1, 4:] = [3.0, 50.0]
+    context = np.array([[0, 1, 0, 0, 3.0, 25.0], [0, 0, 0, 0, 7.0, 7.0]], dtype=np.float32).ravel()
+    scaled = scale_node_context(context, scale).reshape(2, 6)
+    np.testing.assert_allclose(scaled[0], [0, 1, 0, 0, 1.0, 0.5])
+    np.testing.assert_allclose(scaled[1], [0, 0, 0, 0, 7.0, 7.0])
+
+
+def test_context_scale_reaches_the_built_stack():
+    from metamorph.algos.ppo.envs import _build_inner_robosuite_stack
+
+    raw = _build_inner_robosuite_stack({"env_name": "MorphBenchReach", "robot_names": ["morph_013"]})
+    raw.seed(3)
+    raw_context = raw.reset()["context"].reshape(-1, 18)
+    scale = np.ones((4, 18))
+    scale[1, 8] = 50.0
+    with overridden_cfg("MORPHBENCH.CONTEXT_SCALE", scale.tolist()):
+        env = _build_inner_robosuite_stack({"env_name": "MorphBenchReach", "robot_names": ["morph_013"]})
+        env.seed(3)
+        context = env.reset()["context"].reshape(-1, 18)
+    arm_nodes = raw_context[:, 1] == 1
+    assert arm_nodes.any() and np.abs(raw_context[arm_nodes, 8]).max() > 1
+    np.testing.assert_allclose(context[arm_nodes, 8], raw_context[arm_nodes, 8] / 50.0, rtol=1e-6)
+    np.testing.assert_allclose(context[~arm_nodes], raw_context[~arm_nodes], rtol=1e-6)
+
+
+def test_training_setup_fills_context_scale_from_training_morphs():
+    from tools import train_ppo
+
+    with overridden_cfg(
+        "MORPHBENCH.NORMALIZE_CONTEXT", True,
+        "MORPHBENCH.TASKS", ["MorphBenchReach"],
+        "ROBOSUITE.TRAINING_MORPHOLOGIES", ["morph_001", "morph_013"],
+    ) as cfg:
+        train_ppo.pair_morphbench_tasks()
+        train_ppo.set_morphbench_context_scale()
+        scale = np.array(cfg.MORPHBENCH.CONTEXT_SCALE)
+    assert scale.shape == (4, 18)
+    assert scale[1].max() > 1 and np.all(scale > 0)
+    np.testing.assert_allclose(scale[:, :4], np.ones((4, 4)))

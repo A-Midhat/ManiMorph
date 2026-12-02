@@ -2,6 +2,7 @@ import argparse
 import os
 import sys
 
+import numpy as np
 import torch
 
 from gym.envs.registration import register
@@ -16,7 +17,8 @@ from metamorph.config import dump_cfg
 from metamorph.config import get_list_cfg
 
 from metamorph.utils import robosuite_utils as ru 
-from metamorph.envs.wrappers.morphbench_wrappers import is_morphbench_task, morph_max_limbs_joints
+from metamorph.algos.ppo.envs import _build_inner_robosuite_stack
+from metamorph.envs.wrappers.morphbench_wrappers import is_morphbench_task, morph_max_limbs_joints, node_context_scale
 from metamorph.utils import file as fu
 from metamorph.utils import sample as su
 from metamorph.utils import sweep as swu
@@ -28,6 +30,7 @@ def set_cfg_options():
     pair_morphbench_tasks()
     if cfg.ENV_NAME == "Robosuite-v0":
         calculate_max_limbs_joints_robosuite() 
+        set_morphbench_context_scale()
     else:
         # modular/unimal  
         calculate_max_limbs_joints()
@@ -42,6 +45,20 @@ def pair_morphbench_tasks():
     cfg.ROBOSUITE.TRAINING_MORPHOLOGIES = [m for _ in tasks for m in morphs]
     cfg.ROBOSUITE.ENV_NAMES = [t for t in tasks for _ in morphs]
     cfg.ROBOSUITE.CONTROLLERS = [controller] * len(cfg.ROBOSUITE.ENV_NAMES)
+
+
+def set_morphbench_context_scale():
+    """Fills MORPHBENCH.CONTEXT_SCALE from one reset context per training (task, morphology) pair."""
+    if not cfg.MORPHBENCH.NORMALIZE_CONTEXT or cfg.MORPHBENCH.CONTEXT_SCALE or cfg.MODEL.TYPE == "mlp":
+        return
+    contexts = []
+    for env_name, morph in dict.fromkeys(zip(cfg.ROBOSUITE.ENV_NAMES, cfg.ROBOSUITE.TRAINING_MORPHOLOGIES)):
+        env = _build_inner_robosuite_stack(
+            {"env_name": env_name, "robot_names": [morph], "controller_names": cfg.ROBOSUITE.CONTROLLERS[:1]}
+        )
+        env.seed(cfg.RNG_SEED)
+        contexts.append(env.reset()["context"].reshape(cfg.MODEL.MAX_LIMBS, -1))
+    cfg.MORPHBENCH.CONTEXT_SCALE = node_context_scale(np.stack(contexts)).tolist()
 
 
 def calculate_max_limbs_joints_robosuite():

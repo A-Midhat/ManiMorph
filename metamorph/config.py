@@ -138,6 +138,10 @@ _C.MORPHBENCH.PUSH_REWARD = "mujoco"
 # Reach table-collision term: "morphbench" (its soft cost, which grows with joint height up to
 # 15 cm above the table), "decreasing" (the same cost falling with height) or "off" (no collision terms)
 _C.MORPHBENCH.REACH_TABLE_PENALTY = "morphbench"
+# Divisors for each node's context features, one row per node-type one-hot slot; empty leaves it raw
+_C.MORPHBENCH.CONTEXT_SCALE = []
+# If True, training fills CONTEXT_SCALE with each slot's max |feature| over the training morphologies
+_C.MORPHBENCH.NORMALIZE_CONTEXT = False
 
 _C.ROBOSUITE.OBJECTS = CN()
 _C.ROBOSUITE.OBJECTS.CUBE_SCALE = 1.0 # FOR CUSTOM ENV

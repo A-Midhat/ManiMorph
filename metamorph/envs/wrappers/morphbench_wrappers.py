@@ -10,6 +10,7 @@ from collections import OrderedDict
 from pathlib import Path
 from types import SimpleNamespace
 
+import gym
 import mujoco
 import numpy as np
 from gym.spaces import Box, Dict
@@ -784,3 +785,39 @@ class MorphBenchEnvWrapper(RobosuiteEnvWrapper):
 
     def render(self, mode="human", **kwargs):
         raise NotImplementedError("Rendering MorphBench envs is not supported here")
+
+
+NODE_TYPE_SLOTS = 4  # width of the node-type one-hot that opens every node's context
+
+
+def node_context_scale(contexts: np.ndarray) -> np.ndarray:
+    """Max |feature| per node-type slot over contexts (..., nodes, features), 1 where a feature is always 0."""
+    nodes = contexts.reshape(-1, contexts.shape[-1])
+    scale = np.ones((NODE_TYPE_SLOTS, nodes.shape[1]))
+    for slot in range(NODE_TYPE_SLOTS):
+        typed = nodes[nodes[:, slot] == 1]
+        if len(typed):
+            peak = np.abs(typed).max(axis=0)
+            scale[slot] = np.where(peak > 0, peak, 1.0)
+    return scale
+
+
+def scale_node_context(context: np.ndarray, scale: np.ndarray) -> np.ndarray:
+    """Divides each typed node of a flat context by its slot's row of scale; untyped padding nodes are unchanged."""
+    nodes = context.reshape(-1, scale.shape[1])
+    one_hot = nodes[:, :NODE_TYPE_SLOTS]
+    divisor = np.where(one_hot.max(axis=1, keepdims=True) == 1, scale[one_hot.argmax(axis=1)], 1.0)
+    return (nodes / divisor).astype(context.dtype).ravel()
+
+
+class ContextScaleWrapper(gym.ObservationWrapper):
+    """Scales the node context by MORPHBENCH.CONTEXT_SCALE."""
+
+    def __init__(self, env, scale):
+        super().__init__(env)
+        self.scale = np.asarray(scale, dtype=np.float64)
+
+    def observation(self, observation):
+        observation = dict(observation)
+        observation["context"] = scale_node_context(observation["context"], self.scale)
+        return observation

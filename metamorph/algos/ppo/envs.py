@@ -19,7 +19,7 @@ from metamorph.envs.wrappers.robosuite_wrappers import RobosuiteNodeCentricObser
 from metamorph.envs.wrappers.robosuite_wrappers import RobosuiteNodeCentricAction
 from metamorph.envs.wrappers.robosuite_wrappers import RobosuiteSampleWrapper
 from metamorph.envs.wrappers.select_keys import SelectKeysWrapper
-from metamorph.envs.wrappers.morphbench_wrappers import MorphBenchEnvWrapper, is_morphbench_task
+from metamorph.envs.wrappers.morphbench_wrappers import ContextScaleWrapper, MorphBenchEnvWrapper, is_morphbench_task
 # from modular.wrappers import ModularObservationPadding, ModularActionPadding
 # TODO: move it to task.py for better SoC approach
 def _build_inner_robosuite_stack(config_dict):
@@ -53,6 +53,8 @@ def _build_inner_robosuite_stack(config_dict):
     elif cfg.MODEL.TYPE in ("transformer", "gnn"):
         wrapped_env = RobosuiteNodeCentricObservation(base_env)
         wrapped_env = RobosuiteNodeCentricAction(wrapped_env)
+        if cfg.MORPHBENCH.CONTEXT_SCALE:
+            wrapped_env = ContextScaleWrapper(wrapped_env, cfg.MORPHBENCH.CONTEXT_SCALE)
     else:
         raise ValueError(f"Unsupported MODEL.TYPE: {cfg.MODEL.TYPE}")
     keys_to_keep = cfg.ENV.get('KEYS_TO_KEEP', list(cfg.MODEL.get("OBS_TYPES", []))) 
