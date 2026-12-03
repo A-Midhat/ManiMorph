@@ -414,3 +414,50 @@ def test_training_setup_fills_context_scale_from_training_morphs():
     assert scale.shape == (4, 18)
     assert scale[1].max() > 1 and np.all(scale > 0)
     np.testing.assert_allclose(scale[:, :4], np.ones((4, 4)))
+
+
+MIXED = ("MORPHBENCH.CONTROLLERS", ["JOINT_VELOCITY", "OSC_POSITION"])
+
+
+def test_pairing_crosses_tasks_morphs_and_controllers():
+    from tools import train_ppo
+
+    with overridden_cfg(
+        *MIXED,
+        "MODEL.TRANSFORMER.DECODER_OUT_DIM", 3,
+        "MORPHBENCH.TASKS", ["MorphBenchReach", "MorphBenchWipe"],
+        "ROBOSUITE.TRAINING_MORPHOLOGIES", ["morph_001", "morph_013"],
+    ) as cfg:
+        train_ppo.pair_morphbench_tasks()
+        triples = list(zip(cfg.ROBOSUITE.ENV_NAMES, cfg.ROBOSUITE.TRAINING_MORPHOLOGIES, cfg.ROBOSUITE.CONTROLLERS))
+    assert len(triples) == 8
+    assert set(triples) == {
+        (t, m, c)
+        for t in ("MorphBenchReach", "MorphBenchWipe")
+        for m in ("morph_001", "morph_013")
+        for c in ("JOINT_VELOCITY", "OSC_POSITION")
+    }
+
+
+def test_controllers_reject_a_decoder_too_narrow_for_cartesian():
+    from metamorph.envs.wrappers.morphbench_wrappers import morphbench_controllers
+
+    with (
+        overridden_cfg(*MIXED, "MODEL.TRANSFORMER.DECODER_OUT_DIM", 1),
+        pytest.raises(ValueError, match="DECODER_OUT_DIM"),
+    ):
+        morphbench_controllers()
+
+
+def test_joint_and_cartesian_read_disjoint_node_outputs(cartesian_cfg):
+    from metamorph.algos.ppo.envs import _build_inner_robosuite_stack
+
+    unmasked = {}
+    for controller in ("JOINT_VELOCITY", "OSC_POSITION"):
+        env = _build_inner_robosuite_stack(
+            {"env_name": "MorphBenchReach", "robot_names": ["morph_013"], "controller_names": [controller]}
+        )
+        unmasked[controller] = set(np.flatnonzero(~env.reset()["act_padding_mask"]))
+    arm_nodes = np.arange(1, 7)  # base, then six joint links
+    assert unmasked["JOINT_VELOCITY"] == set(arm_nodes * 3)
+    assert unmasked["OSC_POSITION"] == set(7 * 3 + np.arange(3))

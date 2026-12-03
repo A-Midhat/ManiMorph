@@ -5,6 +5,7 @@ Usage: python tools/morphbench_eval.py --run_dir <OUT_DIR> --out <metrics.csv>
 
 import argparse
 import csv
+import itertools
 from pathlib import Path
 
 import numpy as np
@@ -13,11 +14,13 @@ import torch
 from metamorph.algos.ppo.envs import make_vec_envs, set_ob_rms
 from metamorph.algos.ppo.model import Agent
 from metamorph.config import cfg
+from metamorph.envs.wrappers.morphbench_wrappers import morphbench_controllers
 
 FIELDS = [
     "task",
     "morph",
     "split",
+    "controller",
     "episodes",
     "success_rate",
     "mean_final_distance_m",
@@ -58,6 +61,9 @@ def parse_args() -> argparse.Namespace:
         "--tasks", nargs="*", help="Evaluate only these trained tasks (default: all)"
     )
     parser.add_argument(
+        "--controllers", nargs="*", help="Evaluate under these controllers (default: those trained with)"
+    )
+    parser.add_argument(
         "--box_scale", default=1.0, type=float, help="Push box size scale (keeps density)"
     )
     parser.add_argument(
@@ -89,11 +95,11 @@ def load_agent(run_dir: Path, checkpoint: str, device: str):
 
 @torch.no_grad()
 def evaluate_morph(
-    agent, ob_rms, task: str, task_idx: int, morph: str, args: argparse.Namespace
+    agent, ob_rms, task: str, task_idx: int, morph: str, controller: str, args: argparse.Namespace
 ) -> dict:
     cfg.ROBOSUITE.TRAINING_MORPHOLOGIES = [morph]
     cfg.ROBOSUITE.ENV_NAMES = [task]
-    cfg.ROBOSUITE.CONTROLLERS = cfg.ROBOSUITE.CONTROLLERS[:1]
+    cfg.ROBOSUITE.CONTROLLERS = [controller]
     envs = make_vec_envs(
         training=False, norm_rew=False, num_env=args.num_envs, seed=args.seed
     )
@@ -149,6 +155,7 @@ def main() -> None:
         raise SystemExit(f"Run was not trained on {sorted(unknown)}; trained tasks: {tasks}")
     splits = [(m, "train") for m in train_morphs]
     splits += [(m, "heldout") for m in cfg.MORPHBENCH.HELDOUT_MORPHOLOGIES]
+    controllers = args.controllers or morphbench_controllers()
 
     agent, ob_rms = load_agent(args.run_dir, args.checkpoint, cfg.DEVICE)
     args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -157,12 +164,13 @@ def main() -> None:
         writer.writeheader()
         for task in args.tasks or tasks:
             task_idx = tasks.index(task)
-            for morph, split in splits:
+            for (morph, split), controller in itertools.product(splits, controllers):
                 row = {
                     "task": task,
                     "morph": morph,
                     "split": split,
-                    **evaluate_morph(agent, ob_rms, task, task_idx, morph, args),
+                    "controller": controller,
+                    **evaluate_morph(agent, ob_rms, task, task_idx, morph, controller, args),
                     "box_scale": args.box_scale,
                     "box_density_scale": args.box_density_scale,
                     "box_friction_scale": args.box_friction_scale,
@@ -173,7 +181,7 @@ def main() -> None:
                 writer.writerow(row)
                 f.flush()
                 print(
-                    f"{task:16s} {split:8s} {morph:14s} success {row['success_rate']:.2f} "
+                    f"{task:16s} {split:8s} {controller:14s} {morph:14s} success {row['success_rate']:.2f} "
                     f"final dist {row['mean_final_distance_m']:.3f} m"
                 )
 

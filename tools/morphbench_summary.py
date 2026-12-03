@@ -33,8 +33,10 @@ def parse_args() -> argparse.Namespace:
 
 
 def task_key(label: str, row: dict) -> str:
-    """Run label, task and any non-nominal perturbations; old single-task CSVs have only the label."""
+    """Run label, task, controller and any non-nominal perturbations; old single-task CSVs have only the label."""
     key = f"{label}:{row['task']}" if row.get("task") else label
+    if row.get("controller"):
+        key += f":{row['controller']}"
     values = [(name, float(row.get(col) or nominal), nominal) for col, nominal, name in PERTURBATIONS]
     if any(v != nominal for _, v, nominal in values):
         key += ":" + "/".join(f"{name}{v:g}" for name, v, nominal in values if v != nominal)

@@ -38,7 +38,8 @@ Usage: bash scripts/cluster/launch_morphbench.sh --gres G --cpus N --mem M --tim
   --exclude NODES     Slurm nodes to avoid (e.g. a node with a broken GPU)
   --task NAMES        Comma-separated MorphBench tasks: reach (default), push, wipe;
                       several train one multi-task policy
-  --control MODE      joint (default) or cartesian (end-effector IK, MorphBench PR #5)
+  --control MODE      joint (default), cartesian (end-effector IK, MorphBench PR #5), or
+                      mixed (one policy, every arm and task under both)
   --home-pose MODE    zero or manipulable (default: zero for joint, manipulable for cartesian)
   --method NAME       Any configs/morphbench/<NAME>.yaml (default: the five architectures above)
   --seed SEED         One of: 1409 2008 3296
@@ -94,18 +95,18 @@ done
 # sbatch --export splits on commas, so task names travel joined by "+".
 TASK_NAMES_JOINED=$(IFS=+; echo "${TASK_NAMES[*]}")
 TASK_LABEL=${TASK//,/-}
-[ "$CONTROL" = cartesian ] && TASK_LABEL="${TASK_LABEL}-cartesian"
+[ "$CONTROL" = cartesian ] || [ "$CONTROL" = mixed ] && TASK_LABEL="${TASK_LABEL}-${CONTROL}"
 [ "$CONTROL" = joint ] && [ "$HOME_POSE" = manipulable ] && TASK_LABEL="${TASK_LABEL}-home"
 case "$CONTROL" in
     joint) HOME_POSE=${HOME_POSE:-zero} ;;
-    cartesian) HOME_POSE=${HOME_POSE:-manipulable} ;;
+    cartesian|mixed) HOME_POSE=${HOME_POSE:-manipulable} ;;
     *) echo "Unknown control: $CONTROL" >&2; exit 1 ;;
 esac
 case "$HOME_POSE" in
     zero|manipulable) ;;
     *) echo "Unknown home pose: $HOME_POSE" >&2; exit 1 ;;
 esac
-if [ "$CONTROL" = cartesian ] && [ "$HOME_POSE" = zero ]; then
+if [ "$CONTROL" != joint ] && [ "$HOME_POSE" = zero ]; then
     echo "Cartesian control needs --home-pose manipulable (the zero posture is singular)" >&2
     exit 1
 fi
