@@ -300,10 +300,9 @@ def make_vec_envs(
     return envs # Return the final wrapped VecEnv
 
 def wrap_vec_normalize(envs, training, norm_rew):
-    """Wraps envs in VecNormalize for MODEL.OBS_TO_NORM, or for per-task return scaling alone."""
+    """Wraps envs in VecNormalize for MODEL.OBS_TO_NORM, or for training-time return scaling alone."""
     norm_obs = cfg.MODEL.OBS_TO_NORM != []
-    per_task_returns = norm_rew and cfg.PPO.PER_TASK_RETURN_NORM
-    if not norm_obs and not per_task_returns:
+    if not norm_obs and not (norm_rew and training):
         print('not use VecNorm')
         return envs
     print(f"[VecEnv] Applied VecNormalize for keys: {cfg.MODEL.OBS_TO_NORM}, training={training}, norm_rew={norm_rew}")

@@ -90,3 +90,17 @@ def test_training_envs_scale_returns_per_task_without_observation_norm():
         cfg.MODEL.OBS_TO_NORM, cfg.PPO.PER_TASK_RETURN_NORM = saved
     assert isinstance(train, VecNormalize) and train.per_task_ret and train.ob_rms is None
     assert not isinstance(evaluation, VecNormalize)
+
+
+def test_training_envs_scale_returns_shared_without_per_task_or_observation_norm():
+    from metamorph.algos.ppo.envs import wrap_vec_normalize
+
+    saved = (list(cfg.MODEL.OBS_TO_NORM), cfg.PPO.PER_TASK_RETURN_NORM)
+    cfg.MODEL.OBS_TO_NORM, cfg.PPO.PER_TASK_RETURN_NORM = [], False
+    try:
+        train = wrap_vec_normalize(_FakeVecEnv(["Push", "Reach"]), training=True, norm_rew=True)
+        evaluation = wrap_vec_normalize(_FakeVecEnv(["Push", "Reach"]), training=False, norm_rew=True)
+    finally:
+        cfg.MODEL.OBS_TO_NORM, cfg.PPO.PER_TASK_RETURN_NORM = saved
+    assert isinstance(train, VecNormalize) and train.ret_rms is not None and not train.per_task_ret
+    assert not isinstance(evaluation, VecNormalize)
