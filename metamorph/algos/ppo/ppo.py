@@ -69,6 +69,16 @@ def _init_wandb(num_params=None, run_id=None):
     )
 
 
+def normalize_adv_per_task(adv: torch.Tensor, task_ids: torch.Tensor) -> torch.Tensor:
+    """Standardises advantages (T, P, 1) within each task of task_ids (T, P)."""
+    out = torch.empty_like(adv)
+    for task in task_ids.unique():
+        in_task = task_ids == task
+        task_adv = adv[in_task]
+        out[in_task] = (task_adv - task_adv.mean()) / (task_adv.std() + 1e-5)
+    return out
+
+
 class PPO:
     def __init__(self, print_model=True):
         # Create vectorized envs
@@ -293,7 +303,10 @@ class PPO:
             adv = self.buffer.ret - symexp(self.buffer.val)
         else:
             adv = self.buffer.ret - self.buffer.val
-        adv = (adv - adv.mean()) / (adv.std() + 1e-5)
+        if cfg.PPO.PER_TASK_ADV_NORM:
+            adv = normalize_adv_per_task(adv, task_id_map[self.buffer.unimal_ids.to(task_id_map.device)])
+        else:
+            adv = (adv - adv.mean()) / (adv.std() + 1e-5)
 
         for i in range(cfg.PPO.EPOCHS):
             batch_sampler = self.buffer.get_sampler(adv)

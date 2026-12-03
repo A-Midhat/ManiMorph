@@ -19,6 +19,7 @@ ROBOSUITE:
 
 MORPHBENCH:
   TASKS: ["MorphBenchReach"]
+  NORMALIZE_CONTEXT: True
   HELDOUT_MORPHOLOGIES: [
     "morph_002_v2", "morph_006", "morph_013", "morph_018"
   ]
@@ -64,6 +65,7 @@ MODEL:
     FILM_CONTEXT_MODE: "avg_nodes"
 
 PPO:
+  PER_TASK_RETURN_NORM: True
   MAX_STATE_ACTION_PAIRS: 6e7
   NUM_ENVS: 32
   TIMESTEPS: 2560

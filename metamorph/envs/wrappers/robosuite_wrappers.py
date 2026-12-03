@@ -39,6 +39,10 @@ from robosuite.utils.transform_utils import convert_quat
 import numpy as np
 
 
+
+# Scalars the hand node emits under each operational-space controller.
+OSC_HAND_DIMS = {"OSC_POSE": 6, "OSC_POSITION": 3}
+
 class LiftBall(Lift):
     """Lift task with a ball object"""
     def __init__(self, ball_friction=None, ball_density=None, sphere_scale=1.0, **kwargs):
@@ -1099,7 +1103,9 @@ class RobosuiteMLPFlattener(gym.ObservationWrapper):
         keys.append("object-state")
         # keys.extend(cfg.ROBOSUITE.get("EXTERO_KEYS", [])) # OPTIONAL
 
-        keys = list(set(keys))
+        # Order-preserving dedupe: set order follows per-process string hashing, which
+        # would concatenate the keys differently in different env workers.
+        keys = list(dict.fromkeys(keys))
         return keys
 
     def _flatten_and_pad(self, obs_dict):
@@ -1611,11 +1617,11 @@ class RobosuiteNodeCentricObservation(gym.ObservationWrapper):
                         robot_action_indices['gripper'].append(global_node_idx)
                  
                  # OSC_POSE Controller
-                 elif self.base_env_ref.controller_names[robot_idx] == 'OSC_POSE':
+                 elif self.base_env_ref.controller_names[robot_idx] in OSC_HAND_DIMS:
                     # if node_type == 'arm': # Remains masked
                         # pass
                     if node_type == 'hand':
-                        for i in range(6): # OSC hand uses 6 dimensions
+                        for i in range(OSC_HAND_DIMS[self.base_env_ref.controller_names[robot_idx]]):
                             if (start_idx_mask + i) < self.act_padding_mask_global.shape[0]:
                                 self.act_padding_mask_global[start_idx_mask + i] = False
                         robot_action_indices['arm'].append(global_node_idx) # (reusing 'arm' for simplicity)
@@ -2438,12 +2444,12 @@ class RobosuiteNodeCentricAction(gym.ActionWrapper):
                             num_gripper_actions_to_take = min(cfg.ROBOSUITE.GRIPPER_DIM, self.node_output_dim)
                             robot_action_components.append(node_output[0:num_gripper_actions_to_take])
 
-                    elif controller_name == 'OSC_POSE':
+                    elif controller_name in OSC_HAND_DIMS:
                         if node_type == 'hand':
                             # Check if the first scalar for the hand is masked
                             if self.current_act_mask[scalar_mask_start_idx + 0]:
                                 continue
-                            robot_action_components.append(node_output[0:6]) # OSC_POSE for hand is 6D
+                            robot_action_components.append(node_output[0:OSC_HAND_DIMS[controller_name]])
                         elif node_type == 'gripper':
                             # Check if the first scalar for the gripper is masked
                             if self.current_act_mask[scalar_mask_start_idx + 0]:

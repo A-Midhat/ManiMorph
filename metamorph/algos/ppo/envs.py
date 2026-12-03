@@ -19,7 +19,7 @@ from metamorph.envs.wrappers.robosuite_wrappers import RobosuiteNodeCentricObser
 from metamorph.envs.wrappers.robosuite_wrappers import RobosuiteNodeCentricAction
 from metamorph.envs.wrappers.robosuite_wrappers import RobosuiteSampleWrapper
 from metamorph.envs.wrappers.select_keys import SelectKeysWrapper
-from metamorph.envs.wrappers.morphbench_wrappers import MorphBenchEnvWrapper, is_morphbench_task
+from metamorph.envs.wrappers.morphbench_wrappers import ContextScaleWrapper, MorphBenchEnvWrapper, is_morphbench_task
 # from modular.wrappers import ModularObservationPadding, ModularActionPadding
 # TODO: move it to task.py for better SoC approach
 def _build_inner_robosuite_stack(config_dict):
@@ -33,11 +33,10 @@ def _build_inner_robosuite_stack(config_dict):
         gym.Env: The top wrapper of the built stack (e.g., SelectKeysWrapper).
     """
     if is_morphbench_task(config_dict['env_name']):
-        if cfg.MODEL.TYPE == "mlp":
-            raise ValueError("MorphBench tasks support node-centric models only")
         base_env = MorphBenchEnvWrapper(
             env_name=config_dict['env_name'],
             robot_names=config_dict['robot_names'],
+            controller_names=config_dict.get('controller_names'),
         )
     else:
         base_env = RobosuiteEnvWrapper(
@@ -54,6 +53,8 @@ def _build_inner_robosuite_stack(config_dict):
     elif cfg.MODEL.TYPE in ("transformer", "gnn"):
         wrapped_env = RobosuiteNodeCentricObservation(base_env)
         wrapped_env = RobosuiteNodeCentricAction(wrapped_env)
+        if cfg.MORPHBENCH.CONTEXT_SCALE:
+            wrapped_env = ContextScaleWrapper(wrapped_env, cfg.MORPHBENCH.CONTEXT_SCALE)
     else:
         raise ValueError(f"Unsupported MODEL.TYPE: {cfg.MODEL.TYPE}")
     keys_to_keep = cfg.ENV.get('KEYS_TO_KEEP', list(cfg.MODEL.get("OBS_TYPES", []))) 
@@ -275,15 +276,7 @@ def make_vec_envs(
         print(f"[VecEnv] Using SubprocVecEnv (N={num_envs_run}, InSeries={cfg.VECENV.get('IN_SERIES', 1)})")
         envs = SubprocVecEnv(envs, in_series=cfg.VECENV.get("IN_SERIES", 1), context="fork")
     
-    if cfg.MODEL.OBS_TO_NORM == []:
-        print ('not use VecNorm')
-    else:
-        print ('use VecNorm')
-        envs = VecNormalize(
-            envs, gamma=cfg.PPO.GAMMA, training=training, ret=norm_rew,
-            obs_to_norm=cfg.MODEL.OBS_TO_NORM
-        )
-        print(f"[VecEnv] Applied VecNormalize for keys: {cfg.MODEL.OBS_TO_NORM}, training={training}, norm_rew={norm_rew}")
+    envs = wrap_vec_normalize(envs, training, norm_rew)
     # Convert NumPy observations/actions from VecEnv to PyTorch tensors
     envs = VecPyTorch(envs, device)
     
@@ -305,6 +298,20 @@ def make_vec_envs(
                  file_prefix=video_prefix,
              )
     return envs # Return the final wrapped VecEnv
+
+def wrap_vec_normalize(envs, training, norm_rew):
+    """Wraps envs in VecNormalize for MODEL.OBS_TO_NORM, or for per-task return scaling alone."""
+    norm_obs = cfg.MODEL.OBS_TO_NORM != []
+    per_task_returns = norm_rew and cfg.PPO.PER_TASK_RETURN_NORM
+    if not norm_obs and not per_task_returns:
+        print('not use VecNorm')
+        return envs
+    print(f"[VecEnv] Applied VecNormalize for keys: {cfg.MODEL.OBS_TO_NORM}, training={training}, norm_rew={norm_rew}")
+    return VecNormalize(
+        envs, ob=norm_obs, gamma=cfg.PPO.GAMMA, training=training, ret=norm_rew,
+        obs_to_norm=cfg.MODEL.OBS_TO_NORM
+    )
+
 
 def make_vec_envs_zs():
     device = torch.device(cfg.DEVICE)

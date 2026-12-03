@@ -2,6 +2,7 @@ import argparse
 import os
 import sys
 
+import numpy as np
 import torch
 
 from gym.envs.registration import register
@@ -18,6 +19,13 @@ from metamorph.config import dump_cfg
 from metamorph.config import get_list_cfg
 
 from metamorph.utils import robosuite_utils as ru 
+from metamorph.algos.ppo.envs import _build_inner_robosuite_stack
+from metamorph.envs.wrappers.morphbench_wrappers import (
+    is_morphbench_task,
+    morph_max_limbs_joints,
+    morphbench_controllers,
+    node_context_scale,
+)
 from metamorph.utils import file as fu
 from metamorph.utils import sample as su
 from metamorph.utils import sweep as swu
@@ -29,20 +37,36 @@ def set_cfg_options():
     pair_morphbench_tasks()
     if cfg.ENV_NAME == "Robosuite-v0":
         calculate_max_limbs_joints_robosuite() 
+        set_morphbench_context_scale()
     else:
         # modular/unimal  
         calculate_max_limbs_joints()
     
 def pair_morphbench_tasks():
-    """Pairs every training morphology with every MORPHBENCH.TASKS entry, one controller for all."""
+    """Pairs every training morphology with every MORPHBENCH.TASKS entry and every MorphBench controller."""
     tasks = list(cfg.MORPHBENCH.TASKS)
     if not tasks:
         return
     morphs = list(dict.fromkeys(cfg.ROBOSUITE.TRAINING_MORPHOLOGIES))
-    controller = cfg.ROBOSUITE.CONTROLLERS[0]
-    cfg.ROBOSUITE.TRAINING_MORPHOLOGIES = [m for _ in tasks for m in morphs]
-    cfg.ROBOSUITE.ENV_NAMES = [t for t in tasks for _ in morphs]
-    cfg.ROBOSUITE.CONTROLLERS = [controller] * len(cfg.ROBOSUITE.ENV_NAMES)
+    combos = [(t, m, c) for t in tasks for m in morphs for c in morphbench_controllers()]
+    cfg.ROBOSUITE.ENV_NAMES = [t for t, _, _ in combos]
+    cfg.ROBOSUITE.TRAINING_MORPHOLOGIES = [m for _, m, _ in combos]
+    cfg.ROBOSUITE.CONTROLLERS = [c for _, _, c in combos]
+
+
+def set_morphbench_context_scale():
+    """Fills MORPHBENCH.CONTEXT_SCALE from one reset context per training (task, morphology, controller)."""
+    if not cfg.MORPHBENCH.NORMALIZE_CONTEXT or cfg.MORPHBENCH.CONTEXT_SCALE or cfg.MODEL.TYPE == "mlp":
+        return
+    contexts = []
+    pairs = zip(cfg.ROBOSUITE.ENV_NAMES, cfg.ROBOSUITE.TRAINING_MORPHOLOGIES, cfg.ROBOSUITE.CONTROLLERS)
+    for env_name, morph, controller in dict.fromkeys(pairs):
+        env = _build_inner_robosuite_stack(
+            {"env_name": env_name, "robot_names": [morph], "controller_names": [controller]}
+        )
+        env.seed(cfg.RNG_SEED)
+        contexts.append(env.reset()["context"].reshape(cfg.MODEL.MAX_LIMBS, -1))
+    cfg.MORPHBENCH.CONTEXT_SCALE = node_context_scale(np.stack(contexts)).tolist()
 
 
 def calculate_max_limbs_joints_robosuite():
@@ -70,7 +94,10 @@ def calculate_max_limbs_joints_robosuite():
     
     if cfg.MODEL.TYPE == "mlp":
         # Node-centric models pad to the configured MAX_LIMBS/MAX_JOINTS instead.
-        max_l, max_j = ru.max_limbs_joints(morphs,  env_names, controllers, common_args)
+        if all(is_morphbench_task(name) for name in env_names):
+            max_l, max_j = morph_max_limbs_joints(morphs)
+        else:
+            max_l, max_j = ru.max_limbs_joints(morphs,  env_names, controllers, common_args)
         if len(morphs) == 1 and isinstance(morphs[0], (list, tuple)):
             # no need for padding for SR
             # also we remove the base from the strucure 

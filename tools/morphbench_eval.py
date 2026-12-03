@@ -5,6 +5,7 @@ Usage: python tools/morphbench_eval.py --run_dir <OUT_DIR> --out <metrics.csv>
 
 import argparse
 import csv
+import itertools
 from pathlib import Path
 
 import numpy as np
@@ -13,14 +14,23 @@ import torch
 from metamorph.algos.ppo.envs import make_vec_envs, set_ob_rms
 from metamorph.algos.ppo.model import Agent
 from metamorph.config import cfg
+from metamorph.envs.wrappers.morphbench_wrappers import morphbench_controllers
 
 FIELDS = [
+    "task",
     "morph",
     "split",
+    "controller",
     "episodes",
     "success_rate",
     "mean_final_distance_m",
     "mean_return",
+    "box_scale",
+    "box_density_scale",
+    "box_friction_scale",
+    "board_friction_scale",
+    "board_height_offset_m",
+    "num_markers",
 ]
 
 
@@ -48,6 +58,30 @@ def parse_args() -> argparse.Namespace:
         help="Sample actions instead of using the mean",
     )
     parser.add_argument(
+        "--tasks", nargs="*", help="Evaluate only these trained tasks (default: all)"
+    )
+    parser.add_argument(
+        "--controllers", nargs="*", help="Evaluate under these controllers (default: those trained with)"
+    )
+    parser.add_argument(
+        "--box_scale", default=1.0, type=float, help="Push box size scale (keeps density)"
+    )
+    parser.add_argument(
+        "--box_density_scale", default=1.0, type=float, help="Push box density scale"
+    )
+    parser.add_argument(
+        "--box_friction_scale", default=1.0, type=float, help="Push box friction scale"
+    )
+    parser.add_argument(
+        "--board_friction_scale", default=1.0, type=float, help="Wipe board friction scale"
+    )
+    parser.add_argument(
+        "--board_height_offset", default=0.0, type=float, help="Wipe board height offset (m)"
+    )
+    parser.add_argument(
+        "--num_markers", default=0, type=int, help="Wipe marker count (0: MorphBench default)"
+    )
+    parser.add_argument(
         "--out", required=True, type=Path, help="CSV file for per-morphology metrics"
     )
     return parser.parse_args()
@@ -61,18 +95,18 @@ def load_agent(run_dir: Path, checkpoint: str, device: str):
 
 @torch.no_grad()
 def evaluate_morph(
-    agent, ob_rms, task: str, morph: str, args: argparse.Namespace
+    agent, ob_rms, task: str, task_idx: int, morph: str, controller: str, args: argparse.Namespace
 ) -> dict:
     cfg.ROBOSUITE.TRAINING_MORPHOLOGIES = [morph]
     cfg.ROBOSUITE.ENV_NAMES = [task]
-    cfg.ROBOSUITE.CONTROLLERS = cfg.ROBOSUITE.CONTROLLERS[:1]
+    cfg.ROBOSUITE.CONTROLLERS = [controller]
     envs = make_vec_envs(
         training=False, norm_rew=False, num_env=args.num_envs, seed=args.seed
     )
     if ob_rms is not None:
         set_ob_rms(envs, ob_rms)
-    # Single-task runs map every env to task embedding 0.
-    task_ids = torch.zeros(args.num_envs, dtype=torch.long, device=cfg.DEVICE)
+    # Training indexes the task embedding by position in the sorted task names.
+    task_ids = torch.full((args.num_envs,), task_idx, dtype=torch.long, device=cfg.DEVICE)
 
     successes, distances, returns = [], [], []
     episode_return = np.zeros(args.num_envs)
@@ -105,33 +139,51 @@ def main() -> None:
     cfg.VECENV.TYPE = "SubprocVecEnv" if args.num_envs > 1 else "DummyVecEnv"
     # The model reads its rollout batch size from PPO.NUM_ENVS.
     cfg.PPO.NUM_ENVS = args.num_envs
+    cfg.MORPHBENCH.BOX_SCALE = args.box_scale
+    cfg.MORPHBENCH.BOX_DENSITY_SCALE = args.box_density_scale
+    cfg.MORPHBENCH.BOX_FRICTION_SCALE = args.box_friction_scale
+    cfg.MORPHBENCH.BOARD_FRICTION_SCALE = args.board_friction_scale
+    cfg.MORPHBENCH.BOARD_HEIGHT_OFFSET = args.board_height_offset
+    cfg.MORPHBENCH.NUM_MARKERS = args.num_markers
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
 
     train_morphs = list(dict.fromkeys(cfg.ROBOSUITE.TRAINING_MORPHOLOGIES))
     tasks = sorted(set(cfg.ROBOSUITE.ENV_NAMES))
-    if len(tasks) != 1:
-        raise ValueError(f"Expected a single-task run, found tasks {tasks}")
+    unknown = set(args.tasks or []) - set(tasks)
+    if unknown:
+        raise SystemExit(f"Run was not trained on {sorted(unknown)}; trained tasks: {tasks}")
     splits = [(m, "train") for m in train_morphs]
     splits += [(m, "heldout") for m in cfg.MORPHBENCH.HELDOUT_MORPHOLOGIES]
+    controllers = args.controllers or morphbench_controllers()
 
     agent, ob_rms = load_agent(args.run_dir, args.checkpoint, cfg.DEVICE)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with args.out.open("w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=FIELDS)
         writer.writeheader()
-        for morph, split in splits:
-            row = {
-                "morph": morph,
-                "split": split,
-                **evaluate_morph(agent, ob_rms, tasks[0], morph, args),
-            }
-            writer.writerow(row)
-            f.flush()
-            print(
-                f"{split:8s} {morph:14s} success {row['success_rate']:.2f} "
-                f"final dist {row['mean_final_distance_m']:.3f} m"
-            )
+        for task in args.tasks or tasks:
+            task_idx = tasks.index(task)
+            for (morph, split), controller in itertools.product(splits, controllers):
+                row = {
+                    "task": task,
+                    "morph": morph,
+                    "split": split,
+                    "controller": controller,
+                    **evaluate_morph(agent, ob_rms, task, task_idx, morph, controller, args),
+                    "box_scale": args.box_scale,
+                    "box_density_scale": args.box_density_scale,
+                    "box_friction_scale": args.box_friction_scale,
+                    "board_friction_scale": args.board_friction_scale,
+                    "board_height_offset_m": args.board_height_offset,
+                    "num_markers": args.num_markers,
+                }
+                writer.writerow(row)
+                f.flush()
+                print(
+                    f"{task:16s} {split:8s} {controller:14s} {morph:14s} success {row['success_rate']:.2f} "
+                    f"final dist {row['mean_final_distance_m']:.3f} m"
+                )
 
 
 if __name__ == "__main__":

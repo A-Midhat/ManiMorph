@@ -29,6 +29,8 @@ class VecNormalize(VecEnvWrapper):
 
         self.ob_rms = self._init_ob_rms(ob, obs_to_norm)
         self.ret_rms = RunningMeanStd(shape=()) if ret else None
+        self.per_task_ret = ret and cfg.PPO.PER_TASK_RETURN_NORM
+        self.task_ret_rms = {}
         self.clipob = clipob
         self.cliprew = cliprew
         self.ret = np.zeros(self.num_envs)
@@ -57,7 +59,9 @@ class VecNormalize(VecEnvWrapper):
         obs, rews, news, infos = self.venv.step_wait()
         self.ret = self.ret * self.gamma + rews
         obs = self._obfilt(obs)
-        if self.ret_rms:
+        if self.per_task_ret:
+            rews = np.clip(rews / self._task_ret_std(infos), -self.cliprew, self.cliprew)
+        elif self.ret_rms:
             self.ret_rms.update(self.ret)
             rews = np.clip(
                 rews / np.sqrt(self.ret_rms.var + self.epsilon),
@@ -66,6 +70,17 @@ class VecNormalize(VecEnvWrapper):
             )
         self.ret[news] = 0.0
         return obs, rews, news, infos
+
+    def _task_ret_std(self, infos):
+        """Update each task's return statistics with its envs' returns and return the per-env std."""
+        tasks = np.array([info["task_name"] for info in infos])
+        std = np.empty(self.num_envs)
+        for task in np.unique(tasks):
+            envs = tasks == task
+            rms = self.task_ret_rms.setdefault(task, RunningMeanStd(shape=()))
+            rms.update(self.ret[envs])
+            std[envs] = np.sqrt(rms.var + self.epsilon)
+        return std
 
     def _obfilt(self, obs, update=True):
         if self.ob_rms:

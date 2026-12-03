@@ -1,0 +1,83 @@
+ENV_NAME: "Robosuite-v0"
+
+# MorphBench (task from MORPHBENCH.TASKS): ModuMorph with late fusion, object state joined at the decoder (paper Q1 baseline)
+# Trained on 16 Lynx morphologies; 4 held out (one per joint-count group with
+# enough members) for zero-shot evaluation, listed in MORPHBENCH.HELDOUT_MORPHOLOGIES.
+
+ROBOSUITE:
+  TASK_TYPE: "MR"
+  TRAINING_MORPHOLOGIES: [
+    "morph_001", "morph_003", "morph_004", "morph_005_v2",
+    "morph_007", "morph_008_v2", "morph_009", "morph_010",
+    "morph_011", "morph_012", "morph_014", "morph_015",
+    "morph_016_v2", "morph_017", "morph_019", "morph_020"
+  ]
+  CONTROLLERS: ["JOINT_VELOCITY"]
+  GRIPPER_TYPES: [null]
+  MAX_OBJECT_STATE_DIM: 50
+
+
+MORPHBENCH:
+  TASKS: ["MorphBenchReach"]
+  NORMALIZE_CONTEXT: True
+  HELDOUT_MORPHOLOGIES: [
+    "morph_002_v2", "morph_006", "morph_013", "morph_018"
+  ]
+
+ENV:
+  KEYS_TO_KEEP: ["object-state", "proprioceptive", "obs_padding_mask", "act_padding_mask", "edges", "context", "SWAT_RE", "traversals"]
+  TASK_SAMPLING: "uniform_random_strategy"
+
+MODEL:
+  TYPE: "transformer"
+  OBS_TYPES: ["proprioceptive", "obs_padding_mask", "act_padding_mask", "edges", "context", "SWAT_RE", "traversals"]
+  OBS_TO_NORM: []
+
+  ADD_OBJECT_NODE: False
+  OBJECT_POSE_IN_CONTEXT: False
+  TASK_EMBED_DIM: 0
+  TASK_LATE_FUSION: False
+
+  MAX_LIMBS: 11
+  MAX_JOINTS: 10
+  ACTION_STD_FIXED: False
+
+  TRANSFORMER:
+    NLAYERS: 5
+    NHEAD: 2
+    DIM_FEEDFORWARD: 1024
+    DECODER_OUT_DIM: 1
+    DROPOUT: 0.0
+    EXT_MIX: "late"
+    POS_EMBEDDING: "none"
+    SWAT_PE_MODE: "chain"
+
+    HYPERNET: True
+    FIX_ATTENTION: True
+    USE_SWAT_PE: True
+    USE_SWAT_RE: True
+    HN_EMBED: True
+    HN_DECODER: True
+    USE_HN_TASK: False
+    FILM_CONTEXT_MODE: "avg_nodes"
+
+PPO:
+  PER_TASK_RETURN_NORM: True
+  MAX_STATE_ACTION_PAIRS: 6e7
+  NUM_ENVS: 32
+  TIMESTEPS: 2560
+  BATCH_SIZE: 5120
+  KL_TARGET_COEF: 9.0
+  ENTROPY_COEF: 0.01
+  BASE_LR: 0.0001
+
+RNG_SEED: 1409
+DEVICE: "cuda:0"
+LOG_PERIOD: 10
+CHECKPOINT_PERIOD: 100
+
+LOGGING:
+  USE_WANDB: True
+  PROJECT: "ManiMorph-MorphBench"
+  ENTITY: "mprzystupa"
+

@@ -119,6 +119,32 @@ _C.MORPHBENCH.TARGET_SAMPLING = "kinematic_sampling"
 _C.MORPHBENCH.HELDOUT_MORPHOLOGIES = []
 # MorphBench tasks paired with every TRAINING_MORPHOLOGIES entry; several make a multi-task run.
 _C.MORPHBENCH.TASKS = []
+# Controllers paired with every (task, morphology); several train one mixed-control policy.
+# Empty keeps ROBOSUITE.CONTROLLERS[0].
+_C.MORPHBENCH.CONTROLLERS = []
+# Episode start posture: "zero" (MorphBench's own reset) or "manipulable" (per-arm pose
+# found by home_pose_search; needed for OSC_POSITION, whose IK is singular at zero).
+_C.MORPHBENCH.HOME_POSE = "zero"
+# Per-task, per-arm home poses written by tools/morphbench_home_poses.py (repo-relative).
+_C.MORPHBENCH.HOME_POSES_FILE = "configs/morphbench/home_poses.json"
+# Push box scales for object-generalisation evals; size scaling keeps density, so mass grows with volume.
+_C.MORPHBENCH.BOX_SCALE = 1.0
+_C.MORPHBENCH.BOX_DENSITY_SCALE = 1.0
+_C.MORPHBENCH.BOX_FRICTION_SCALE = 1.0
+# Wipe board perturbations for object-generalisation evals: friction scale, height offset (m,
+# along world z) and marker count (0 keeps MorphBench's default)
+_C.MORPHBENCH.BOARD_FRICTION_SCALE = 1.0
+_C.MORPHBENCH.BOARD_HEIGHT_OFFSET = 0.0
+_C.MORPHBENCH.NUM_MARKERS = 0
+# Push reward: "mujoco" (MorphBench's MuJoCo env) or "isaac" (its IsaacLab Lynx-Push-Cube-v0 terms)
+_C.MORPHBENCH.PUSH_REWARD = "mujoco"
+# Reach table-collision term: "morphbench" (its soft cost, which grows with joint height up to
+# 15 cm above the table), "decreasing" (the same cost falling with height) or "off" (no collision terms)
+_C.MORPHBENCH.REACH_TABLE_PENALTY = "morphbench"
+# Divisors for each node's context features, one row per node-type one-hot slot; empty leaves it raw
+_C.MORPHBENCH.CONTEXT_SCALE = []
+# If True, training fills CONTEXT_SCALE with each slot's max |feature| over the training morphologies
+_C.MORPHBENCH.NORMALIZE_CONTEXT = False
 
 _C.ROBOSUITE.OBJECTS = CN()
 _C.ROBOSUITE.OBJECTS.CUBE_SCALE = 1.0 # FOR CUSTOM ENV
@@ -347,6 +373,14 @@ _C.PPO = CN()
 
 # Discount factor for rewards
 _C.PPO.GAMMA = 0.99
+
+# Scale rewards by a separate running return std per task (info["task_name"]),
+# so one task's reward magnitude cannot swamp another's in multi-task training
+_C.PPO.PER_TASK_RETURN_NORM = False
+
+# Standardise advantages separately within each task (ROBOSUITE.ENV_NAMES entry) instead of
+# over the whole batch, so one task's advantage scale cannot swamp another's policy gradient
+_C.PPO.PER_TASK_ADV_NORM = False
 
 # GAE lambda parameter
 _C.PPO.GAE_LAMBDA = 0.95

@@ -1,24 +1,32 @@
 """MorphBench Lynx-arm tasks exposed through the RobosuiteEnvWrapper interface."""
 
 import contextlib
+import functools
+import json
 import os
+import subprocess
 import sys
 from collections import OrderedDict
 from pathlib import Path
 from types import SimpleNamespace
 
+import gym
 import mujoco
 import numpy as np
 from gym.spaces import Box, Dict
 from robosuite.utils.binding_utils import MjModel
 
 from metamorph.config import cfg, get_list_cfg
-from metamorph.envs.wrappers.robosuite_wrappers import RobosuiteEnvWrapper
+from metamorph.envs.wrappers.robosuite_wrappers import (
+    OSC_HAND_DIMS,
+    RobosuiteEnvWrapper,
+)
 
 MORPHBENCH_PREFIX = "MorphBench"
 BASE_BODY = "lynx_base"
 EEF_BODY = "ee_cylinder"
-CONTROLLER_NAME = "JOINT_VELOCITY"
+JOINT_CONTROLLER = "JOINT_VELOCITY"
+CARTESIAN_CONTROLLER = "OSC_POSITION"
 KINEMATIC = "kinematic_sampling"
 CANONICAL_NUM_JOINTS = 6
 
@@ -48,16 +56,151 @@ def _push_object_values(lynx, eef_pos: np.ndarray, task_obs: np.ndarray) -> dict
     }
 
 
+def _wipe_object_values(lynx, eef_pos: np.ndarray, task_obs: np.ndarray) -> dict:
+    """Unwiped-marker centroid from MorphBench's ``[marker_xyz, wiped] * N, prev_action`` task obs."""
+    markers = task_obs[: 4 * lynx.num_markers].reshape(lynx.num_markers, 4)
+    wiped = markers[:, 3] > 0.5
+    remaining = markers[~wiped, :3] if not wiped.all() else markers[:, :3]
+    centroid = remaining.mean(axis=0)
+    return {
+        "target_pos": centroid,
+        "eef_to_target_pos": centroid - eef_pos,
+        "proportion_wiped": np.array([wiped.mean()]),
+        "wipe_radius": np.array([lynx.WIPE_RADIUS]),
+    }
+
+
+# Weights of MorphBench's IsaacLab push reward (push_env_cfg.PushGoalRewardsCfg, used by
+# Lynx-Push-Cube-v0); action_rate and joint_vel step up after its curriculum's 10k env steps.
+ISAAC_PUSH_WEIGHTS = {
+    "ee_box_dist": -0.2,
+    "ee_box_fine": 0.1,
+    "box_target_dist": -0.3,
+    "action_l2": -0.001,
+    "success": 20.0,
+    "undesired_contact": -5.0,
+}
+ISAAC_PUSH_CURRICULUM = {"action_rate": (-0.001, -0.1), "joint_vel": (-1e-4, -0.1)}
+ISAAC_PUSH_CURRICULUM_STEPS = 10000
+ISAAC_PUSH_FINE_STD = 0.05  # m
+ISAAC_PUSH_CONTACT_FORCE = 1.0  # N
+PUSH_SUCCESS_POS = 0.03  # m
+PUSH_SUCCESS_ORI = np.radians(10.0)
+# Env steps taken in this worker process, for the IsaacLab push curriculum.
+_PUSH_STEPS = 0
+
+
+def _push_contact_bodies(lynx) -> frozenset:
+    """Ids of robot bodies whose contacts IsaacLab's push penalises: all but the end effector and its link."""
+    if not hasattr(lynx, "_manimorph_contact_bodies"):
+        model = lynx.model
+        base = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, BASE_BODY)
+        eef = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, EEF_BODY)
+        robot = set()
+        for body in range(model.nbody):
+            ancestor = body
+            while ancestor not in (0, base):
+                ancestor = model.body_parentid[ancestor]
+            if ancestor == base:
+                robot.add(body)
+        lynx._manimorph_contact_bodies = frozenset(robot - {eef, model.body_parentid[eef]})
+    return lynx._manimorph_contact_bodies
+
+
+def _undesired_push_contact(lynx) -> bool:
+    """True if a penalised robot body touches anything with more than 1 N."""
+    model, data = lynx.model, lynx.data
+    bodies = _push_contact_bodies(lynx)
+    force = np.zeros(6)
+    for i, contact in enumerate(data.contact[: data.ncon]):
+        if model.geom_bodyid[contact.geom1] in bodies or model.geom_bodyid[contact.geom2] in bodies:
+            mujoco.mj_contactForce(model, data, i, force)
+            if np.linalg.norm(force[:3]) > ISAAC_PUSH_CONTACT_FORCE:
+                return True
+    return False
+
+
+def isaac_push_reward(lynx, action: np.ndarray, prev_action: np.ndarray, terminated: bool) -> float:
+    """MorphBench's IsaacLab push reward on the MuJoCo push env, plus its MuJoCo out-of-range penalty.
+
+    The penalty stays because the MuJoCo scene has no floor below the table, where IsaacLab has one.
+    """
+    data = lynx.data
+    box_pos = data.xpos[lynx._box_body_id]
+    ee_box = float(np.linalg.norm(box_pos - data.site_xpos[lynx.robot.get_info()[2]]))
+    box_target = float(np.linalg.norm(box_pos - lynx.target_pos))
+    at_goal = (
+        np.linalg.norm(box_pos[:2] - lynx.target_pos[:2]) < PUSH_SUCCESS_POS
+        and lynx._orientation_error(data.xquat[lynx._box_body_id], lynx.target_quat) < PUSH_SUCCESS_ORI
+    )
+    late = _PUSH_STEPS > ISAAC_PUSH_CURRICULUM_STEPS
+    action_rate_w, joint_vel_w = (ISAAC_PUSH_CURRICULUM[k][late] for k in ("action_rate", "joint_vel"))
+    w = ISAAC_PUSH_WEIGHTS
+    reward = (
+        w["ee_box_dist"] * ee_box
+        + w["ee_box_fine"] * (1.0 - np.tanh(ee_box / ISAAC_PUSH_FINE_STD))
+        + w["box_target_dist"] * box_target
+        + w["action_l2"] * float(np.sum(action**2))
+        + action_rate_w * float(np.sum((action - prev_action) ** 2))
+        + joint_vel_w * float(np.sum(data.qvel[lynx.robot._controlled_joint_qvel_ids] ** 2))
+        + w["success"] * at_goal
+        + w["undesired_contact"] * _undesired_push_contact(lynx)
+    )
+    if terminated:
+        reward += lynx.reward_weights["termination"]
+    return reward
+
+
 # Per task:
 # - object_obs: canonical object keys that RobosuiteNodeCentricObservation parses, in
 #   ``object-state`` order. Push maps the box to the target slots (as the cube in Lift)
 #   and the goal to the secondary slots; eef_to_target_quat carries the goal orientation.
+#   Wipe fills the slots robosuite's Wipe uses (centroid of the remaining markers).
+# - distance_key: info key with the task distance; None means |eef_to_target_pos|.
 # - success_key: info key MorphBench sets on success; None means distance below threshold.
 # - reach_fixes: MorphBench reach indexes its flat obs as six joints and samples kinematic
 #   targets with six-row joint limits, so the adapter pads and trims for it.
+# - set_reset_pose: wipe drives the arm home at reset by stepping physics until every
+#   joint is within 2 deg, with no effective timeout, which can hang after an episode;
+#   the adapter sets the pose directly, as MorphBench's push reset does.
 # - train_overrides: TrainConfig replacements. Push follows MorphBench's IsaacLab task
 #   (100-step episodes, no collision terms); the MuJoCo collision check counts the box
 #   resting on the table and would end every episode at step 1.
+def _scale_push_box(lynx_cfg) -> None:
+    """Applies MORPHBENCH.BOX_* scales to the box in a MorphBench push config."""
+    push = lynx_cfg.MorphConfig.push_dict
+    size = cfg.MORPHBENCH.BOX_SCALE
+    for axis in ("x", "y", "z"):
+        push[f"box_half_{axis}"] = float(push[f"box_half_{axis}"]) * size
+    push.box_mass = float(push.box_mass) * size**3 * cfg.MORPHBENCH.BOX_DENSITY_SCALE
+    push.box_friction = float(push.box_friction) * cfg.MORPHBENCH.BOX_FRICTION_SCALE
+
+
+def _perturb_wipe_board(lynx_cfg) -> None:
+    """Applies MORPHBENCH.BOARD_* and NUM_MARKERS to the board in a MorphBench wipe config."""
+    wipe = lynx_cfg.MorphConfig.wipe_dict
+    wipe.board_friction = [float(wipe.board_friction[0]) * cfg.MORPHBENCH.BOARD_FRICTION_SCALE] + [
+        float(x) for x in wipe.board_friction[1:]
+    ]
+    center = [float(x) for x in wipe.board_center_xyz]
+    wipe.board_center_xyz = center[:2] + [center[2] + cfg.MORPHBENCH.BOARD_HEIGHT_OFFSET]
+    if cfg.MORPHBENCH.NUM_MARKERS > 0:
+        wipe.num_markers = cfg.MORPHBENCH.NUM_MARKERS
+
+
+def _object_perturbation() -> tuple:
+    """The MORPHBENCH object-perturbation settings a built Lynx env depends on."""
+    m = cfg.MORPHBENCH
+    return (
+        m.BOX_SCALE,
+        m.BOX_DENSITY_SCALE,
+        m.BOX_FRICTION_SCALE,
+        m.BOARD_FRICTION_SCALE,
+        m.BOARD_HEIGHT_OFFSET,
+        m.NUM_MARKERS,
+    )
+
+
 TASKS = {
     "MorphBenchReach": {
         "config": "configs/sim_reach.yaml",
@@ -68,7 +211,9 @@ TASKS = {
         "distance_key": "distance_to_target",
         "success_key": None,
         "reach_fixes": True,
+        "set_reset_pose": False,
         "train_overrides": {},
+        "config_hook": None,
     },
     "MorphBenchPush": {
         "config": "configs/sim_push.yaml",
@@ -85,11 +230,31 @@ TASKS = {
         "distance_key": "dist_box_target",
         "success_key": "success",
         "reach_fixes": False,
+        "set_reset_pose": False,
         "train_overrides": {"collision_detection": False, "max_steps_per_episode": 100},
+        "config_hook": _scale_push_box,
+    },
+    "MorphBenchWipe": {
+        "config": "configs/sim_wipe.yaml",
+        "module": "lynx.rl.wipe.env_sim",
+        "class": "LynxWipeSimPDEnv",
+        "object_obs": (
+            ("target_pos", 3),
+            ("eef_to_target_pos", 3),
+            ("proportion_wiped", 1),
+            ("wipe_radius", 1),
+        ),
+        "object_values": _wipe_object_values,
+        "distance_key": None,
+        "success_key": "success",
+        "reach_fixes": False,
+        "set_reset_pose": True,
+        "train_overrides": {},
+        "config_hook": _perturb_wipe_board,
     },
 }
 
-# Built MorphBench envs, keyed by (task, morph). One cache per worker process:
+# Built MorphBench envs, keyed by (task, morph, object perturbation). One cache per worker process:
 # RobosuiteSampleWrapper rebuilds its stack on every reset, and building a Lynx
 # MJCF plus its reachable-target set is far slower than an episode.
 _LYNX_ENV_CACHE = {}
@@ -97,6 +262,8 @@ _LYNX_ENV_CACHE = {}
 # from the trainer's global stream, whose shuffles RobosuiteSampleWrapper relies on
 # being identical across workers, and is seeded per worker through env.seed(seed + rank).
 _LYNX_RNG = {"state": None}
+REPO_ROOT = Path(__file__).resolve().parents[3]
+_HOME_POSES = {}
 
 
 def is_morphbench_task(env_name: str) -> bool:
@@ -110,6 +277,14 @@ def morphbench_root() -> Path:
             f"MorphBench checkout not found at {root}; set MORPHBENCH.ROOT or $MORPHBENCH_ROOT"
         )
     return root
+
+
+def morphbench_commit() -> str:
+    """Commit of the MorphBench checkout, from its COMMIT file or git."""
+    root = morphbench_root()
+    if (root / "COMMIT").is_file():
+        return (root / "COMMIT").read_text().strip()
+    return subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
 
 
 class _CanonicalObsLayout:
@@ -127,6 +302,43 @@ class _CanonicalObsLayout:
         return super()._get_info(current_action, self._canonical_obs(observation))
 
 
+REACH_TABLE_JOINTS = ("joint3", "joint4", "joint5", "joint6")
+REACH_TABLE_SAFE_DISTANCE = 0.15  # m above the table top, MorphBench's soft table margin
+
+
+def table_joint_heights(lynx) -> np.ndarray:
+    """Heights (m) of joints 3-6 above the table top, looked up as MorphBench's table check does."""
+    m, d = lynx.model, lynx.data
+    heights = []
+    for name in REACH_TABLE_JOINTS:
+        site = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_SITE, name)
+        if site != -1:
+            heights.append(d.site_xpos[site][2])
+            continue
+        body = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, name)
+        if body != -1:
+            heights.append(d.xpos[body][2])
+    return np.array(heights) - float(lynx.body_pos[2])
+
+
+def decreasing_table_cost(lynx) -> float:
+    """Table cost summed over joints 3-6: 1 at or below the table, (1 - h / 0.15 m)^5 above it."""
+    heights = table_joint_heights(lynx)
+    above = np.clip(1.0 - heights / REACH_TABLE_SAFE_DISTANCE, 0.0, 1.0) ** 5
+    return float(np.where(heights <= 0, 1.0, above).sum())
+
+
+def _set_reach_table_penalty(lynx) -> None:
+    """Applies MORPHBENCH.REACH_TABLE_PENALTY to a built MorphBench reach env."""
+    mode = cfg.MORPHBENCH.REACH_TABLE_PENALTY
+    if mode == "off":
+        lynx.collision_detection = False
+    elif mode == "decreasing":
+        lynx._check_self_collision_totable_soft = functools.partial(decreasing_table_cost, lynx)
+    elif mode != "morphbench":
+        raise ValueError(f"Unknown MORPHBENCH.REACH_TABLE_PENALTY: {mode!r}")
+
+
 def _import_lynx_env_class(task: str):
     root = str(morphbench_root())
     if root not in sys.path:
@@ -139,16 +351,32 @@ def _import_lynx_env_class(task: str):
     return type(f"Canonical{spec['class']}", (_CanonicalObsLayout, lynx_cls), {})
 
 
+def _morph_yaml(morph: str) -> Path:
+    path = morphbench_root() / cfg.MORPHBENCH.MORPH_DIR / f"{morph}.yaml"
+    if not path.is_file():
+        raise FileNotFoundError(f"Morphology yaml not found: {path}")
+    return path
+
+
+def morph_num_joints(morph: str) -> int:
+    """Active joint count from the morphology yaml, without building the env."""
+    from omegaconf import OmegaConf  # MorphBench-only dependency
+
+    return int(OmegaConf.load(_morph_yaml(morph)).MorphConfig.robot_description_dict.num_joints)
+
+
+def morph_max_limbs_joints(morphs: list) -> tuple:
+    """Robosuite-style (limbs, joints) counts for the largest arm: base, one link per joint and the hand."""
+    num_joints = max(morph_num_joints(m) for m in morphs)
+    return num_joints + 2, num_joints + 1
+
+
 def build_lynx_config(task: str, morph: str):
     """Task config from MorphBench with the morph's description and our run overrides."""
     from omegaconf import OmegaConf  # MorphBench-only dependency
 
-    root = morphbench_root()
-    morph_yaml = root / cfg.MORPHBENCH.MORPH_DIR / f"{morph}.yaml"
-    if not morph_yaml.is_file():
-        raise FileNotFoundError(f"Morphology yaml not found: {morph_yaml}")
     lynx_cfg = OmegaConf.merge(
-        OmegaConf.load(root / TASKS[task]["config"]), OmegaConf.load(morph_yaml)
+        OmegaConf.load(morphbench_root() / TASKS[task]["config"]), OmegaConf.load(_morph_yaml(morph))
     )
     lynx_cfg.TrainConfig.render_mode = None
     lynx_cfg.TrainConfig.real_time_speed = False
@@ -156,6 +384,8 @@ def build_lynx_config(task: str, morph: str):
     lynx_cfg.DomainRand.enable = False
     for key, value in TASKS[task]["train_overrides"].items():
         lynx_cfg.TrainConfig[key] = value
+    if TASKS[task]["config_hook"] is not None:
+        TASKS[task]["config_hook"](lynx_cfg)
     if not TASKS[task]["reach_fixes"]:
         return lynx_cfg
     # Kinematic targets are sampled after construction (see _sample_reachable_targets).
@@ -225,7 +455,7 @@ def _lynx_rng():
 
 
 def get_lynx_env(task: str, morph: str):
-    key = (task, morph)
+    key = (task, morph, _object_perturbation(), cfg.MORPHBENCH.REACH_TABLE_PENALTY)
     if key not in _LYNX_ENV_CACHE:
         from omegaconf import OmegaConf  # MorphBench-only dependency
 
@@ -237,13 +467,124 @@ def get_lynx_env(task: str, morph: str):
         # The sim robot assumes six motors and warns on every read of a shorter arm.
         robot = lynx_env.robot
         robot._motor_ids = robot._motor_ids[: lynx_env.num_joints]
+        if TASKS[task]["set_reset_pose"]:
+            robot._move_and_wait_admin = functools.partial(_set_joint_pose, robot)
         lynx_env.verbose_collisions = False
+        if task == "MorphBenchReach":
+            _set_reach_table_penalty(lynx_env)
         if TASKS[task]["reach_fixes"] and cfg.MORPHBENCH.TARGET_SAMPLING == KINEMATIC:
             with _lynx_rng():
                 _sample_reachable_targets(lynx_env, lynx_cfg)
         lynx_env.cfg = _to_attr_dict(OmegaConf.to_container(lynx_cfg, resolve=True))
         _LYNX_ENV_CACHE[key] = lynx_env
     return _LYNX_ENV_CACHE[key]
+
+
+def _lynx_ik(lynx):
+    """MorphBench's end-effector IK (lynx.robots.ik, MorphBench PR #5) for one cached Lynx env."""
+    if not hasattr(lynx, "_manimorph_ik"):
+        from lynx.robots.ik import DifferentialIK, IKConfig  # MorphBench PR #5
+
+        robot = lynx.robot
+        model, data, site_id = robot.get_info()
+        lynx._manimorph_ik = DifferentialIK(
+            model,
+            data,
+            site_id,
+            robot._controlled_joint_qpos_ids,
+            robot._controlled_joint_qvel_ids,
+            IKConfig(prioritise_position=True),
+        )
+    return lynx._manimorph_ik
+
+
+def _set_joint_pose(robot, target_position_degrees) -> None:
+    """Places the arm at the target with zero velocity and matching actuator targets."""
+    target = np.radians(np.asarray(target_position_degrees, dtype=np.float64))
+    robot.data.qpos[robot._controlled_joint_qpos_ids] = target
+    robot.data.qvel[robot._controlled_joint_qvel_ids] = 0.0
+    robot.data.ctrl[: len(target)] = target
+    mujoco.mj_forward(robot.model, robot.data)
+
+
+# Home-pose search: candidate postures per joint range, joint ranges tried in order (the
+# first with a feasible pose wins, favouring moderate postures), and the tip box (m,
+# relative to the arm base): in front of the base, centred on the push and wipe areas,
+# above the 0.2 m push box.
+HOME_SEARCH_SAMPLES = 8000
+HOME_SEARCH_RANGES_DEG = (90.0, 120.0, 150.0, 180.0)
+HOME_TIP_X_M = (0.15, 0.35)
+HOME_TIP_ABS_Y_M = 0.10
+HOME_TIP_Z_M = (0.25, 0.45)
+# Margin (deg) kept from MorphBench's joint-2/3 coupling limit, which the env enforces on
+# every step by moving both joints.
+HOME_COUPLING_MARGIN_DEG = 10.0
+
+
+def find_home_pose(lynx) -> np.ndarray:
+    """Collision-free posture (deg) with the tip over the work area whose weakest tip direction is strongest."""
+    for joint_range_deg in HOME_SEARCH_RANGES_DEG:
+        home = _search_home_pose(lynx, joint_range_deg)
+        if home is not None:
+            return home
+    raise RuntimeError("No collision-free home pose with the tip over the work area")
+
+
+def _search_home_pose(lynx, joint_range_deg: float):
+    """Best sampled posture within +/- joint_range_deg, or None if none is feasible."""
+    robot = lynx.robot
+    model, data, site_id = robot.get_info()
+    qpos_ids, dof_ids = robot._controlled_joint_qpos_ids, robot._controlled_joint_qvel_ids
+    arm_root = model.body_rootid[mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, BASE_BODY)]
+    arm_geom = model.body_rootid[model.geom_bodyid] == arm_root
+    saved_qpos = data.qpos.copy()
+    rng = np.random.default_rng(0)
+    jacp = np.zeros((3, model.nv))
+    best, best_score = None, -1.0
+    rl_cfg = lynx.cfg.RLConfig
+    scale = lynx.cfg.TrainConfig.clip_action_scale
+    limits = np.asarray(rl_cfg.JOINT_LIMITS[: len(qpos_ids)], dtype=np.float64) * scale
+    coupling = float(rl_cfg.COMBINED_JOINT_2_3_LIMIT)
+    for q in rng.uniform(-joint_range_deg, joint_range_deg, (HOME_SEARCH_SAMPLES, len(qpos_ids))):
+        if np.any(q < limits[:, 0]) or np.any(q > limits[:, 1]):
+            continue
+        if coupling > 0 and len(q) >= 3 and abs(q[1] - q[2]) > coupling - HOME_COUPLING_MARGIN_DEG:
+            continue
+        data.qpos[qpos_ids] = np.radians(q)
+        mujoco.mj_forward(model, data)
+        tip = data.site_xpos[site_id] - lynx.body_pos
+        in_box = (
+            HOME_TIP_X_M[0] <= tip[0] <= HOME_TIP_X_M[1]
+            and abs(tip[1]) <= HOME_TIP_ABS_Y_M
+            and HOME_TIP_Z_M[0] <= tip[2] <= HOME_TIP_Z_M[1]
+        )
+        if not in_box:
+            continue
+        contacts = data.contact[: data.ncon]
+        if np.any(arm_geom[contacts.geom1] | arm_geom[contacts.geom2]):
+            continue
+        mujoco.mj_jacSite(model, data, jacp, None, site_id)
+        jac = jacp[:, dof_ids]
+        score = float(np.linalg.svd(jac, compute_uv=False)[-1])
+        if score > best_score:
+            best, best_score = q, score
+    data.qpos[:] = saved_qpos
+    mujoco.mj_forward(model, data)
+    return best
+
+
+def home_pose_deg(task: str, morph: str):
+    """Episode start posture (deg) under MORPHBENCH.HOME_POSE, or None for MorphBench's own reset."""
+    if cfg.MORPHBENCH.HOME_POSE == "zero":
+        return None
+    if cfg.MORPHBENCH.HOME_POSE != "manipulable":
+        raise ValueError(f"MORPHBENCH.HOME_POSE must be zero or manipulable, got {cfg.MORPHBENCH.HOME_POSE}")
+    if not _HOME_POSES:
+        path = REPO_ROOT / cfg.MORPHBENCH.HOME_POSES_FILE
+        _HOME_POSES.update(json.loads(path.read_text()))
+        if morphbench_commit() != _HOME_POSES["morphbench_commit"]:
+            raise ValueError(f"{path} was computed for MorphBench {_HOME_POSES['morphbench_commit']}")
+    return _HOME_POSES[task][morph]
 
 
 def _robot_joint_ids(m: mujoco.MjModel) -> np.ndarray:
@@ -254,10 +595,10 @@ def _robot_joint_ids(m: mujoco.MjModel) -> np.ndarray:
 class _LynxRobotShim:
     """The subset of a robosuite robot that the node-centric wrappers read."""
 
-    def __init__(self, morph: str, joint_names: list):
+    def __init__(self, morph: str, joint_names: list, action_dim: int):
         self.name = morph
         self.robot_joints = joint_names
-        self.action_dim = len(joint_names)
+        self.action_dim = action_dim
         self.gripper = SimpleNamespace(joints=[], bodies=[])
         self.robot_model = SimpleNamespace(root_body=BASE_BODY, eef_name=EEF_BODY)
 
@@ -265,7 +606,7 @@ class _LynxRobotShim:
 class MorphBenchEnvWrapper(RobosuiteEnvWrapper):
     """One MorphBench morphology and task with robosuite-style obs keys and [-1, 1] joint actions."""
 
-    def __init__(self, env_name: str, robot_names):
+    def __init__(self, env_name: str, robot_names, controller_names=None):
         if env_name not in TASKS:
             raise ValueError(
                 f"Unknown MorphBench task {env_name}; known: {sorted(TASKS)}"
@@ -276,8 +617,13 @@ class MorphBenchEnvWrapper(RobosuiteEnvWrapper):
 
         self.env_name = env_name
         self.morph = robot_names[0]
-        self.controller_names = [CONTROLLER_NAME]
-        self.loaded_controller_names = [CONTROLLER_NAME]
+        controller = get_list_cfg(controller_names)[0] if controller_names else JOINT_CONTROLLER
+        if controller not in (JOINT_CONTROLLER, CARTESIAN_CONTROLLER):
+            raise ValueError(f"MorphBench supports {JOINT_CONTROLLER} and {CARTESIAN_CONTROLLER}, got {controller}")
+        self.controller_names = [controller]
+        if cfg.MORPHBENCH.PUSH_REWARD not in ("mujoco", "isaac"):
+            raise ValueError(f"MORPHBENCH.PUSH_REWARD must be mujoco or isaac, got {cfg.MORPHBENCH.PUSH_REWARD}")
+        self.loaded_controller_names = [controller]
 
         self.lynx = get_lynx_env(env_name, self.morph)
         m = self.lynx.model
@@ -293,16 +639,28 @@ class MorphBenchEnvWrapper(RobosuiteEnvWrapper):
         self._obs_dims = ROBOT_OBS_DIMS + object_obs + (
             ("object-state", sum(dim for _, dim in object_obs)),
         )
+        if cfg.MODEL.TYPE == "mlp":
+            # RobosuiteMLPFlattener reads robosuite's concatenated proprio key.
+            proprio_dim = sum(len(joint_names) if d is None else d for _, d in ROBOT_OBS_DIMS)
+            self._obs_dims += (("robot0_proprio-state", proprio_dim),)
         self._command_scale = np.asarray(self.lynx.action_space.high, dtype=np.float32)
+        home = home_pose_deg(env_name, self.morph)
+        self._home_deg = None if home is None else np.asarray(home, dtype=np.float64)
+        self._ik = None
+        if controller == CARTESIAN_CONTROLLER:
+            if self._home_deg is None:
+                raise ValueError(f"{CARTESIAN_CONTROLLER} needs MORPHBENCH.HOME_POSE manipulable")
+            self._ik = _lynx_ik(self.lynx)
+        action_dim = OSC_HAND_DIMS[controller] if self._ik is not None else len(joint_names)
 
-        self.env = SimpleNamespace(robots=[_LynxRobotShim(self.morph, joint_names)])
+        self.env = SimpleNamespace(robots=[_LynxRobotShim(self.morph, joint_names, action_dim)])
         self.sim = SimpleNamespace(model=MjModel(m))
         self.num_robots = 1
         self.horizon = self._max_episode_steps = int(self.lynx.max_episode_steps)
         self._elapsed_steps = 0
 
         n = len(joint_names)
-        self.action_space = Box(-1.0, 1.0, (n,), np.float32)
+        self.action_space = Box(-1.0, 1.0, (action_dim,), np.float32)
         self.observation_space = Dict(
             OrderedDict(
                 (key, Box(-np.inf, np.inf, (n if dim is None else dim,), np.float32))
@@ -332,6 +690,8 @@ class MorphBenchEnvWrapper(RobosuiteEnvWrapper):
             "robot0_eef_quat": eef_quat,
             **object_values,
         }
+        if cfg.MODEL.TYPE == "mlp":
+            values["robot0_proprio-state"] = np.concatenate([values[k] for k, _ in ROBOT_OBS_DIMS])
         obs = OrderedDict(
             (k, np.asarray(values[k], dtype=np.float32)) for k, _ in self._obs_dims
         )
@@ -361,18 +721,45 @@ class MorphBenchEnvWrapper(RobosuiteEnvWrapper):
     def reset(self, **kwargs):
         seed = kwargs.pop("seed", None)
         with _lynx_rng():
+            # Wipe places markers with the env's gymnasium RNG; seeding it from the
+            # private stream keeps every task reproducible per worker.
+            if seed is None:
+                seed = int(np.random.randint(2**31 - 1))
             lynx_obs, _ = self.lynx.reset(seed=seed)
+        if self._home_deg is not None:
+            _set_joint_pose(self.lynx.robot, self._home_deg)
+            self.lynx.joint_target_positions = np.radians(self._home_deg)
+            lynx_obs = self.lynx._get_observation()
+            if isinstance(lynx_obs, tuple):  # reach also returns sensor timestamps
+                lynx_obs = lynx_obs[0]
+        if self._ik is not None and self._ik.home_quat is None:
+            self._ik.capture_home()
         self._elapsed_steps = 0
+        self._prev_action = np.zeros(self.action_space.shape, dtype=np.float32)
         return self._observation(lynx_obs)
 
     def step(self, action):
         action = np.clip(np.asarray(action, dtype=np.float32), -1.0, 1.0)
-        lynx_obs, reward, terminated, truncated, lynx_info = self.lynx.step(
-            action * self._command_scale
-        )
+        if self._ik is None:
+            command = action * self._command_scale
+        else:
+            command = self._ik.joint_delta(action)
+            # Shrink the whole step into the per-step joint range, keeping its direction.
+            command = (command / max(1.0, np.max(np.abs(command) / self._command_scale))).astype(np.float32)
+        lynx_obs, reward, terminated, truncated, lynx_info = self.lynx.step(command)
         self._elapsed_steps += 1
+        if self.env_name == "MorphBenchPush" and cfg.MORPHBENCH.PUSH_REWARD == "isaac":
+            global _PUSH_STEPS
+            _PUSH_STEPS += 1
+            reward = isaac_push_reward(self.lynx, action, self._prev_action, terminated)
+        self._prev_action = action
         done = bool(terminated or truncated)
-        distance = float(lynx_info[self._task["distance_key"]])
+        obs = self._observation(lynx_obs)
+        distance_key = self._task["distance_key"]
+        if distance_key is None:
+            distance = float(np.linalg.norm(obs["eef_to_target_pos"]))
+        else:
+            distance = float(lynx_info[distance_key])
         success_key = self._task["success_key"]
         if success_key is None:
             success = distance < self.lynx.distance_threshold
@@ -390,7 +777,7 @@ class MorphBenchEnvWrapper(RobosuiteEnvWrapper):
         if done:
             info.setdefault("episode", {})
             info["episode"]["success"] = success
-        return self._observation(lynx_obs), float(reward), done, info
+        return obs, float(reward), done, info
 
     def close(self):
         # The Lynx env is cached for reuse by the next episode in this worker.
@@ -398,3 +785,53 @@ class MorphBenchEnvWrapper(RobosuiteEnvWrapper):
 
     def render(self, mode="human", **kwargs):
         raise NotImplementedError("Rendering MorphBench envs is not supported here")
+
+
+def morphbench_controllers() -> list:
+    """Controllers a MorphBench run trains and evaluates with; the decoder must fit the widest."""
+    controllers = list(cfg.MORPHBENCH.CONTROLLERS) or [cfg.ROBOSUITE.CONTROLLERS[0]]
+    unknown = set(controllers) - {JOINT_CONTROLLER, CARTESIAN_CONTROLLER}
+    if unknown:
+        raise ValueError(f"MorphBench supports {JOINT_CONTROLLER} and {CARTESIAN_CONTROLLER}, got {sorted(unknown)}")
+    if len(controllers) > 1 and cfg.MODEL.TYPE == "mlp":
+        raise ValueError("Mixed-control runs need a node-centric model; the MLP action size is fixed")
+    widest = max(OSC_HAND_DIMS.get(c, 1) for c in controllers)
+    if cfg.MODEL.TYPE != "mlp" and cfg.MODEL.TRANSFORMER.DECODER_OUT_DIM < widest:
+        raise ValueError(f"MODEL.TRANSFORMER.DECODER_OUT_DIM must be at least {widest} for {controllers}")
+    return controllers
+
+
+NODE_TYPE_SLOTS = 4  # width of the node-type one-hot that opens every node's context
+
+
+def node_context_scale(contexts: np.ndarray) -> np.ndarray:
+    """Max |feature| per node-type slot over contexts (..., nodes, features), 1 where a feature is always 0."""
+    nodes = contexts.reshape(-1, contexts.shape[-1])
+    scale = np.ones((NODE_TYPE_SLOTS, nodes.shape[1]))
+    for slot in range(NODE_TYPE_SLOTS):
+        typed = nodes[nodes[:, slot] == 1]
+        if len(typed):
+            peak = np.abs(typed).max(axis=0)
+            scale[slot] = np.where(peak > 0, peak, 1.0)
+    return scale
+
+
+def scale_node_context(context: np.ndarray, scale: np.ndarray) -> np.ndarray:
+    """Divides each typed node of a flat context by its slot's row of scale; untyped padding nodes are unchanged."""
+    nodes = context.reshape(-1, scale.shape[1])
+    one_hot = nodes[:, :NODE_TYPE_SLOTS]
+    divisor = np.where(one_hot.max(axis=1, keepdims=True) == 1, scale[one_hot.argmax(axis=1)], 1.0)
+    return (nodes / divisor).astype(context.dtype).ravel()
+
+
+class ContextScaleWrapper(gym.ObservationWrapper):
+    """Scales the node context by MORPHBENCH.CONTEXT_SCALE."""
+
+    def __init__(self, env, scale):
+        super().__init__(env)
+        self.scale = np.asarray(scale, dtype=np.float64)
+
+    def observation(self, observation):
+        observation = dict(observation)
+        observation["context"] = scale_node_context(observation["context"], self.scale)
+        return observation

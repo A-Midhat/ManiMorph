@@ -8,7 +8,7 @@ set -euo pipefail
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 cd "$REPO_ROOT"
 
-METHODS=(manimorph modumorph metamorph manimorph_rodri)
+METHODS=(manimorph manimorph_all_nodes modumorph metamorph manimorph_rodri)
 SEEDS=(1409 2008 3296)
 
 DRY_RUN=false
@@ -16,12 +16,15 @@ SMOKE=false
 FILTER_METHOD=""
 FILTER_SEED=""
 TASK="reach"
+CONTROL="joint"
+HOME_POSE=""
 RUN_ID=""
 ACCOUNT="def-gberseth"
 GRES=""
 CPUS=""
 MEM=""
 TIME=""
+EXCLUDE=""
 WANDB_MODE_REQUEST="offline"
 SEGMENTS=1
 
@@ -33,9 +36,13 @@ Usage: bash scripts/cluster/launch_morphbench.sh --gres G --cpus N --mem M --tim
   --cpus N            CPUs per job (32 env workers run 2 per CPU at 16)
   --mem SIZE          Memory per job (e.g. 8G)
   --time D-HH:MM:SS   Walltime per job
-  --task NAMES        Comma-separated MorphBench tasks: reach (default), push;
+  --exclude NODES     Slurm nodes to avoid (e.g. a node with a broken GPU)
+  --task NAMES        Comma-separated MorphBench tasks: reach (default), push, wipe;
                       several train one multi-task policy
-  --method NAME       One of: manimorph modumorph metamorph manimorph_rodri
+  --control MODE      joint (default), cartesian (end-effector IK, MorphBench PR #5), or
+                      mixed (one policy, every arm and task under both)
+  --home-pose MODE    zero or manipulable (default: zero for joint, manipulable for cartesian)
+  --method NAME       Any configs/morphbench/<NAME>.yaml (default: the five architectures above)
   --seed SEED         One of: 1409 2008 3296
   --run-id ID         Campaign identifier (default: morphbench-<task>_<utc>_<commit>)
   --account NAME      Slurm account (default: def-gberseth)
@@ -54,7 +61,10 @@ while [ $# -gt 0 ]; do
         --cpus) CPUS=$2; shift 2 ;;
         --mem) MEM=$2; shift 2 ;;
         --time) TIME=$2; shift 2 ;;
+        --exclude) EXCLUDE=$2; shift 2 ;;
         --task) TASK=$2; shift 2 ;;
+        --control) CONTROL=$2; shift 2 ;;
+        --home-pose) HOME_POSE=$2; shift 2 ;;
         --method) FILTER_METHOD=$2; shift 2 ;;
         --seed) FILTER_SEED=$2; shift 2 ;;
         --run-id) RUN_ID=$2; shift 2 ;;
@@ -86,12 +96,28 @@ for label in "${TASK_LABELS[@]}"; do
     case "$label" in
         reach) TASK_NAMES+=(MorphBenchReach) ;;
         push) TASK_NAMES+=(MorphBenchPush) ;;
+        wipe) TASK_NAMES+=(MorphBenchWipe) ;;
         *) echo "Unknown task: $label" >&2; exit 1 ;;
     esac
 done
 # sbatch --export splits on commas, so task names travel joined by "+".
 TASK_NAMES_JOINED=$(IFS=+; echo "${TASK_NAMES[*]}")
 TASK_LABEL=${TASK//,/-}
+[ "$CONTROL" = cartesian ] || [ "$CONTROL" = mixed ] && TASK_LABEL="${TASK_LABEL}-${CONTROL}"
+[ "$CONTROL" = joint ] && [ "$HOME_POSE" = manipulable ] && TASK_LABEL="${TASK_LABEL}-home"
+case "$CONTROL" in
+    joint) HOME_POSE=${HOME_POSE:-zero} ;;
+    cartesian|mixed) HOME_POSE=${HOME_POSE:-manipulable} ;;
+    *) echo "Unknown control: $CONTROL" >&2; exit 1 ;;
+esac
+case "$HOME_POSE" in
+    zero|manipulable) ;;
+    *) echo "Unknown home pose: $HOME_POSE" >&2; exit 1 ;;
+esac
+if [ "$CONTROL" != joint ] && [ "$HOME_POSE" = zero ]; then
+    echo "Cartesian control needs --home-pose manipulable (the zero posture is singular)" >&2
+    exit 1
+fi
 if [ -n "$FILTER_METHOD" ] && [ ! -f "configs/morphbench/${FILTER_METHOD}.yaml" ]; then
     echo "Unknown method: $FILTER_METHOD" >&2
     exit 1
@@ -126,9 +152,10 @@ fi
 
 SBATCH_RESOURCES=(--account "$ACCOUNT" --cpus-per-task "$CPUS" --mem "$MEM" --time "$TIME")
 [ "$GRES" != "none" ] && SBATCH_RESOURCES+=(--gres "$GRES")
+[ -n "$EXCLUDE" ] && SBATCH_RESOURCES+=(--exclude "$EXCLUDE")
 
+[ -n "$FILTER_METHOD" ] && METHODS=("$FILTER_METHOD")
 for method in "${METHODS[@]}"; do
-    [ -n "$FILTER_METHOD" ] && [ "$method" != "$FILTER_METHOD" ] && continue
     for seed in "${SEEDS[@]}"; do
         [ -n "$FILTER_SEED" ] && [ "$seed" != "$FILTER_SEED" ] && continue
         [ "$SMOKE" = true ] && [ -z "$FILTER_SEED" ] && [ "$seed" != "${SEEDS[0]}" ] && continue
@@ -138,7 +165,7 @@ for method in "${METHODS[@]}"; do
             cmd=(sbatch --parsable "${SBATCH_RESOURCES[@]}" --job-name "mb-${TASK_LABEL}-${method}-s${seed}")
             # Each segment starts after the previous one ends, however it ended.
             [ -n "$prev" ] && cmd+=(--dependency "afterany:$prev")
-            cmd+=(--export "ALL,MANIMORPH_REPO_ROOT=$REPO_ROOT,EXPECTED_GIT_COMMIT=$COMMIT,MANIMORPH_TASK=$TASK_LABEL,MANIMORPH_TASKS=$TASK_NAMES_JOINED,MANIMORPH_SMOKE=$([ "$SMOKE" = true ] && echo 1 || echo 0),MANIMORPH_RESUME=$RESUME,WANDB_MODE_REQUEST=$WANDB_MODE_REQUEST,MANIMORPH_TRAIN_OPTS=${MANIMORPH_TRAIN_OPTS:-}"
+            cmd+=(--export "ALL,MANIMORPH_REPO_ROOT=$REPO_ROOT,EXPECTED_GIT_COMMIT=$COMMIT,MANIMORPH_TASK=$TASK_LABEL,MANIMORPH_TASKS=$TASK_NAMES_JOINED,MANIMORPH_CONTROL=$CONTROL,MANIMORPH_HOME_POSE=$HOME_POSE,MANIMORPH_SMOKE=$([ "$SMOKE" = true ] && echo 1 || echo 0),MANIMORPH_RESUME=$RESUME,WANDB_MODE_REQUEST=$WANDB_MODE_REQUEST,MANIMORPH_TRAIN_OPTS=${MANIMORPH_TRAIN_OPTS:-}"
                   scripts/cluster/submit_morphbench_job.sh "$config" "$seed" "$RUN_ID")
             if [ "$DRY_RUN" = true ]; then
                 echo "${cmd[*]}"
