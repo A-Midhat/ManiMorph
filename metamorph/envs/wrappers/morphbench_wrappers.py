@@ -790,9 +790,6 @@ class MorphBenchEnvWrapper(RobosuiteEnvWrapper):
 def morphbench_controllers() -> list:
     """Controllers a MorphBench run trains and evaluates with; the decoder must fit the widest."""
     controllers = list(cfg.MORPHBENCH.CONTROLLERS) or [cfg.ROBOSUITE.CONTROLLERS[0]]
-    unknown = set(controllers) - {JOINT_CONTROLLER, CARTESIAN_CONTROLLER}
-    if unknown:
-        raise ValueError(f"MorphBench supports {JOINT_CONTROLLER} and {CARTESIAN_CONTROLLER}, got {sorted(unknown)}")
     if len(controllers) > 1 and cfg.MODEL.TYPE == "mlp":
         raise ValueError("Mixed-control runs need a node-centric model; the MLP action size is fixed")
     widest = max(OSC_HAND_DIMS.get(c, 1) for c in controllers)
