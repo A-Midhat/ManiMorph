@@ -17,6 +17,8 @@ if [ ! -e "$REPO_ROOT/.git" ]; then
     exit 1
 fi
 cd "$REPO_ROOT"
+# The venv's editable install may point at another checkout.
+export PYTHONPATH="$REPO_ROOT${PYTHONPATH:+:$PYTHONPATH}"
 
 CONFIG_FILE=${1:-}
 SEED=${2:-}
