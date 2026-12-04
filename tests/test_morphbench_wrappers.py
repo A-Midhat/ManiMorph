@@ -227,13 +227,15 @@ def cartesian_cfg():
         yield cfg
 
 
+@pytest.mark.parametrize("ik_mode", ["tilt_hold", "position"])
 @pytest.mark.parametrize("morph", MORPHS)
-def test_cartesian_actions_steer_the_tip_from_the_home_pose(morph, cartesian_cfg):
+def test_cartesian_actions_steer_the_tip_from_the_home_pose(morph, ik_mode, cartesian_cfg):
     from metamorph.envs.wrappers.morphbench_wrappers import (
         MorphBenchEnvWrapper,
         home_pose_deg,
     )
 
+    cartesian_cfg.MORPHBENCH.IK_MODE = ik_mode
     env = MorphBenchEnvWrapper("MorphBenchPush", [morph], ["OSC_POSITION"])
     assert env.action_space.shape == (3,)
     for direction in np.eye(3):
@@ -245,6 +247,46 @@ def test_cartesian_actions_steer_the_tip_from_the_home_pose(morph, cartesian_cfg
         for _ in range(10):
             obs, *_ = env.step(np.clip((goal - obs["robot0_eef_pos"]) / 0.05, -1, 1))
         assert np.linalg.norm(goal - obs["robot0_eef_pos"]) < 0.02
+
+
+def _scripted_reach_success(morph: str, episodes: int) -> float:
+    """Success rate of a closed-loop straight-line Cartesian reach from a fixed seed."""
+    from metamorph.envs.wrappers.morphbench_wrappers import (
+        MorphBenchEnvWrapper,
+        seed_lynx_rng,
+    )
+
+    seed_lynx_rng(0)
+    env = MorphBenchEnvWrapper("MorphBenchReach", [morph], ["OSC_POSITION"])
+    successes = 0
+    for episode in range(episodes):
+        obs, done = env.reset(seed=episode), False
+        while not done:
+            obs, _, done, info = env.step(np.clip(obs["eef_to_target_pos"] / 0.05, -1, 1))
+        successes += info["success"]
+    return successes / episodes
+
+
+@pytest.mark.parametrize("morph, min_success", [("morph_001", 0.5), ("morph_003", 0.8), ("morph_013", 0.8)])
+def test_position_ik_scripted_reach_succeeds(morph, min_success, cartesian_cfg):
+    cartesian_cfg.MORPHBENCH.IK_MODE = "position"
+    assert _scripted_reach_success(morph, episodes=10) >= min_success
+
+
+@pytest.mark.parametrize("ik_mode", ["tilt_hold", "position"])
+def test_cartesian_joint_steps_respect_the_per_step_limit(ik_mode, cartesian_cfg, monkeypatch):
+    from metamorph.envs.wrappers.morphbench_wrappers import MorphBenchEnvWrapper
+
+    cartesian_cfg.MORPHBENCH.IK_MODE = ik_mode
+    env = MorphBenchEnvWrapper("MorphBenchReach", ["morph_013"], ["OSC_POSITION"])
+    commands = []
+    lynx_step = env.lynx.step
+    monkeypatch.setattr(env.lynx, "step", lambda command: commands.append(command) or lynx_step(command))
+    env.reset(seed=0)
+    rng = np.random.default_rng(0)
+    for _ in range(30):
+        env.step(rng.choice([-1.0, 1.0], 3))
+    assert np.max(np.abs(commands) / env._command_scale) <= 1.0 + 1e-6
 
 
 def test_cartesian_hand_node_carries_the_three_action_scalars(cartesian_cfg):

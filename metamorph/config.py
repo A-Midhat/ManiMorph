@@ -127,6 +127,10 @@ _C.MORPHBENCH.CONTROLLERS = []
 _C.MORPHBENCH.HOME_POSE = "zero"
 # Per-task, per-arm home poses written by tools/morphbench_home_poses.py (repo-relative).
 _C.MORPHBENCH.HOME_POSES_FILE = "configs/morphbench/home_poses.json"
+# OSC_POSITION IK: "tilt_hold" (MorphBench's DifferentialIK, position first, tip tilt held in its
+# null space) or "position" (position-only DLS that respects MorphBench's joint clips and
+# integrates the joint target so small steps overcome joint friction).
+_C.MORPHBENCH.IK_MODE = "tilt_hold"
 # Push box scales for object-generalisation evals; size scaling keeps density, so mass grows with volume.
 _C.MORPHBENCH.BOX_SCALE = 1.0
 _C.MORPHBENCH.BOX_DENSITY_SCALE = 1.0

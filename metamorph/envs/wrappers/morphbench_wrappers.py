@@ -498,6 +498,61 @@ def _lynx_ik(lynx):
     return lynx._manimorph_ik
 
 
+class PositionIK:
+    """Position-only damped-least-squares IK that keeps joint targets inside MorphBench's clips."""
+
+    SCALE = 0.05  # m of tip motion per unit action
+    DAMPING = 0.05
+
+    def __init__(self, lynx, max_step: np.ndarray):
+        robot = lynx.robot
+        self.model, self.data, self.site_id = robot.get_info()
+        self.qpos_ids = robot._controlled_joint_qpos_ids
+        self.dof_ids = robot._controlled_joint_qvel_ids
+        self.max_step = np.asarray(max_step, dtype=np.float64)
+        n = len(self.qpos_ids)
+        rl_cfg = lynx.cfg.RLConfig
+        limits = np.radians(np.asarray(rl_cfg.JOINT_LIMITS[:n], dtype=np.float64) * lynx.cfg.TrainConfig.clip_action_scale)
+        # Rows of A q <= b: each joint's upper and lower limit, then the joint-2/3 coupling.
+        eye = np.eye(n)
+        rows, bounds = [eye, -eye], [limits[:, 1], -limits[:, 0]]
+        coupling = float(rl_cfg.COMBINED_JOINT_2_3_LIMIT)
+        if coupling > 0 and n >= 3:
+            diff = eye[1] - eye[2]
+            rows.append(np.stack([diff, -diff]))
+            bounds.append(np.radians([coupling, coupling]))
+        self._a, self._b = np.vstack(rows), np.concatenate(bounds)
+        self._jacp = np.zeros((3, self.model.nv))
+        self.target = None
+
+    def reset(self) -> None:
+        self.target = self.data.qpos[self.qpos_ids].copy()
+
+    def joint_delta(self, action: np.ndarray) -> np.ndarray:
+        """Joint step (rad) toward an integrated target moved by DLS for a ``SCALE * action`` tip step."""
+        mujoco.mj_jacSite(self.model, self.data, self._jacp, None, self.site_id)
+        jac = self._jacp[:, self.dof_ids]
+        dx = self.SCALE * np.asarray(action, dtype=np.float64)
+        n = jac.shape[1]
+        projector = np.eye(n)
+        active = np.zeros(len(self._b), dtype=bool)
+        # Clamp constraints the step would push further past, then re-solve in what is left.
+        for _ in range(n):
+            jp = jac @ projector
+            dq = projector @ jp.T @ np.linalg.solve(jp @ jp.T + self.DAMPING**2 * np.eye(3), dx)
+            violated = ~active & (self._a @ (self.target + dq) > self._b) & (self._a @ dq > 0)
+            if not violated.any():
+                break
+            active |= violated
+            blocked = self._a[active]
+            projector = np.eye(n) - np.linalg.pinv(blocked) @ blocked
+        q = self.data.qpos[self.qpos_ids]
+        step = self.target + dq - q
+        step /= max(1.0, np.max(np.abs(step) / self.max_step))
+        self.target = q + step
+        return step
+
+
 def _set_joint_pose(robot, target_position_degrees) -> None:
     """Places the arm at the target with zero velocity and matching actuator targets."""
     target = np.radians(np.asarray(target_position_degrees, dtype=np.float64))
@@ -650,7 +705,12 @@ class MorphBenchEnvWrapper(RobosuiteEnvWrapper):
         if controller == CARTESIAN_CONTROLLER:
             if self._home_deg is None:
                 raise ValueError(f"{CARTESIAN_CONTROLLER} needs MORPHBENCH.HOME_POSE manipulable")
-            self._ik = _lynx_ik(self.lynx)
+            if cfg.MORPHBENCH.IK_MODE == "position":
+                self._ik = PositionIK(self.lynx, self._command_scale)
+            elif cfg.MORPHBENCH.IK_MODE == "tilt_hold":
+                self._ik = _lynx_ik(self.lynx)
+            else:
+                raise ValueError(f"MORPHBENCH.IK_MODE must be tilt_hold or position, got {cfg.MORPHBENCH.IK_MODE}")
         action_dim = OSC_HAND_DIMS[controller] if self._ik is not None else len(joint_names)
 
         self.env = SimpleNamespace(robots=[_LynxRobotShim(self.morph, joint_names, action_dim)])
@@ -732,7 +792,9 @@ class MorphBenchEnvWrapper(RobosuiteEnvWrapper):
             lynx_obs = self.lynx._get_observation()
             if isinstance(lynx_obs, tuple):  # reach also returns sensor timestamps
                 lynx_obs = lynx_obs[0]
-        if self._ik is not None and self._ik.home_quat is None:
+        if isinstance(self._ik, PositionIK):
+            self._ik.reset()
+        elif self._ik is not None and self._ik.home_quat is None:
             self._ik.capture_home()
         self._elapsed_steps = 0
         self._prev_action = np.zeros(self.action_space.shape, dtype=np.float32)
