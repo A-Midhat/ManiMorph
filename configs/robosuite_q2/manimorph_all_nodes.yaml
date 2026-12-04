@@ -1,0 +1,96 @@
+ENV_NAME: "Robosuite-v0"
+
+# ICRA Q2 robosuite set: ManiMorph All Nodes ablation (Transformer + FiLM all_nodes + Object-as-Node + SWAT).
+# MORPHBENCH.CONTROLLERS sets the control space: one entry for a single-space run, both
+# for one mixed policy that sees every (task, robot) pair under each.
+# Panda stands in for Sawyer, which robosuite 1.4.1 cannot build under MuJoCo 3.3 (head mesh volume).
+
+ROBOSUITE:
+  TASK_TYPE: "MR"
+  TRAINING_MORPHOLOGIES: [
+    "Panda", "Jaco", "IIWA", "Kinova3",
+    "Panda", "Jaco", "IIWA", "Kinova3",
+    "Panda", "Jaco", "IIWA", "Kinova3",
+    "Jaco", "IIWA", "Kinova3"
+  ]
+  ENV_NAMES: [
+    "Door", "Door", "Door", "Door",
+    "Lift", "Lift", "Lift", "Lift",
+    "PickPlaceCan", "PickPlaceCan", "PickPlaceCan", "PickPlaceCan",
+    "Wipe", "Wipe", "Wipe"
+  ]
+  CONTROLLERS: ["OSC_POSE"]
+  GRIPPER_TYPES: [null]
+  MAX_OBJECT_STATE_DIM: 50
+
+  PICKPLACE_OBS_TARGET: True
+  PICKPLACE_REWARD_SHAPING: False
+
+  ENV_ARGS:
+    has_renderer: False
+    ignore_done: False
+    has_offscreen_renderer: False
+    use_camera_obs: False
+    control_freq: 20
+    horizon: 500
+    reward_shaping: True
+    reward_scale: 1.0
+
+MORPHBENCH:
+  CONTROLLERS: ["OSC_POSE"]
+
+ENV:
+  KEYS_TO_KEEP: ["object-state", "proprioceptive", "obs_padding_mask", "act_padding_mask", "edges", "context", "SWAT_RE", "traversals"]
+  TASK_SAMPLING: "uniform_random_strategy"
+
+MODEL:
+  TYPE: "transformer"
+  OBS_TYPES: ["proprioceptive", "obs_padding_mask", "act_padding_mask", "edges", "context", "SWAT_RE", "traversals"]
+  OBS_TO_NORM: []
+
+  ADD_OBJECT_NODE: True
+  OBJECT_POSE_IN_CONTEXT: True
+  TASK_EMBED_DIM: 64
+
+  MAX_LIMBS: 11
+  MAX_JOINTS: 10
+  ACTION_STD_FIXED: False
+
+  TRANSFORMER:
+    NLAYERS: 5
+    NHEAD: 2
+    DIM_FEEDFORWARD: 1024
+    # Six hand-node scalars for OSC_POSE; joint control reads slot 0 of each arm node.
+    DECODER_OUT_DIM: 6
+    DROPOUT: 0.0
+    EXT_MIX: "late"
+    POS_EMBEDDING: "none"
+
+    HYPERNET: True
+    FIX_ATTENTION: True
+    USE_SWAT_PE: True
+    USE_SWAT_RE: True
+    HN_EMBED: True
+    HN_DECODER: True
+    USE_HN_TASK: True
+    FILM_CONTEXT_MODE: "all_nodes"
+
+PPO:
+  PER_TASK_RETURN_NORM: True
+  MAX_STATE_ACTION_PAIRS: 6e7
+  NUM_ENVS: 32
+  TIMESTEPS: 2560
+  BATCH_SIZE: 5120
+  KL_TARGET_COEF: 9.0
+  ENTROPY_COEF: 0.01
+  BASE_LR: 0.0003
+
+RNG_SEED: 1409
+DEVICE: "cuda:0"
+LOG_PERIOD: 10
+CHECKPOINT_PERIOD: 100
+
+LOGGING:
+  USE_WANDB: True
+  PROJECT: "ManiMorph-Robosuite-Mixed"
+  ENTITY: "mprzystupa"

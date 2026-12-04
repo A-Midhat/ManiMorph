@@ -558,6 +558,14 @@ def register_custom_environments():
     print("✅ Custom environments registered successfully!")
 
 
+def episode_name(robot_names, env_name, controller_names) -> str:
+    """Training-log key of one pair, e.g. Panda_Lift; mixed-control runs append the controller."""
+    name = "_".join(robot_names) + f"_{env_name}"
+    if len({str(c) for c in cfg.ROBOSUITE.CONTROLLERS}) > 1:
+        name += "_" + "_".join(controller_names)
+    return name
+
+
 # ---------------------------------------------------------
 # -----------------Base Wrapper----------------------------
 # ---------------------------------------------------------
@@ -602,6 +610,7 @@ class RobosuiteEnvWrapper(gym.Env):
             
             self.controller_configs.append(load_controller_config(default_controller=c))
             self.loaded_controller_names.append(c)
+        self.episode_name = episode_name(self.robot_names, self.env_name, self.loaded_controller_names)
         
         robosuite_init_args = {
             "env_name": self.env_name,
@@ -895,7 +904,7 @@ class RobosuiteEnvWrapper(gym.Env):
         info["raw_reward"] = reward
         info["action"] = action
         info["task_name"] = self.env_name
-        info["name"] = "_".join(info["robot_names"]) + f"_{self.env_name}" # e.g. Panda_Lift
+        info["name"] = self.episode_name
 
         # Success definition: curriculum stages override for PickPlace
         if "PickPlace" in self.env_name and cfg.ROBOSUITE.PICKPLACE_CURRICULUM:

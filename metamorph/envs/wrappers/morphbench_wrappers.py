@@ -20,6 +20,7 @@ from metamorph.config import cfg, get_list_cfg
 from metamorph.envs.wrappers.robosuite_wrappers import (
     OSC_HAND_DIMS,
     RobosuiteEnvWrapper,
+    episode_name,
 )
 
 MORPHBENCH_PREFIX = "MorphBench"
@@ -624,6 +625,7 @@ class MorphBenchEnvWrapper(RobosuiteEnvWrapper):
         if cfg.MORPHBENCH.PUSH_REWARD not in ("mujoco", "isaac"):
             raise ValueError(f"MORPHBENCH.PUSH_REWARD must be mujoco or isaac, got {cfg.MORPHBENCH.PUSH_REWARD}")
         self.loaded_controller_names = [controller]
+        self.episode_name = episode_name([self.morph], env_name, [controller])
 
         self.lynx = get_lynx_env(env_name, self.morph)
         m = self.lynx.model
@@ -770,7 +772,7 @@ class MorphBenchEnvWrapper(RobosuiteEnvWrapper):
             "raw_reward": reward,
             "action": action,
             "task_name": self.env_name,
-            "name": f"{self.morph}_{self.env_name}",
+            "name": self.episode_name,
             "success": success,
             "distance_to_target": distance,
         }
@@ -788,7 +790,7 @@ class MorphBenchEnvWrapper(RobosuiteEnvWrapper):
 
 
 def morphbench_controllers() -> list:
-    """Controllers a MorphBench run trains and evaluates with; the decoder must fit the widest."""
+    """Controllers a run trains and evaluates with; the decoder must fit the widest."""
     controllers = list(cfg.MORPHBENCH.CONTROLLERS) or [cfg.ROBOSUITE.CONTROLLERS[0]]
     if len(controllers) > 1 and cfg.MODEL.TYPE == "mlp":
         raise ValueError("Mixed-control runs need a node-centric model; the MLP action size is fixed")

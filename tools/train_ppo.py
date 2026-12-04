@@ -32,7 +32,7 @@ from metamorph.utils import sweep as swu
 def set_cfg_options():
     calculate_max_iters()
     maybe_infer_morphs()
-    pair_morphbench_tasks()
+    pair_tasks_and_controllers()
     if cfg.ENV_NAME == "Robosuite-v0":
         calculate_max_limbs_joints_robosuite() 
         set_morphbench_context_scale()
@@ -40,13 +40,17 @@ def set_cfg_options():
         # modular/unimal  
         calculate_max_limbs_joints()
     
-def pair_morphbench_tasks():
-    """Pairs every training morphology with every MORPHBENCH.TASKS entry and every MorphBench controller."""
+def pair_tasks_and_controllers():
+    """Crosses every training (task, morphology) with every MORPHBENCH.CONTROLLERS entry; MORPHBENCH.TASKS first pairs each listed task with every morphology."""
     tasks = list(cfg.MORPHBENCH.TASKS)
-    if not tasks:
+    if tasks:
+        morphs = list(dict.fromkeys(cfg.ROBOSUITE.TRAINING_MORPHOLOGIES))
+        pairs = [(t, m) for t in tasks for m in morphs]
+    elif cfg.MORPHBENCH.CONTROLLERS:
+        pairs = list(dict.fromkeys(zip(cfg.ROBOSUITE.ENV_NAMES, cfg.ROBOSUITE.TRAINING_MORPHOLOGIES)))
+    else:
         return
-    morphs = list(dict.fromkeys(cfg.ROBOSUITE.TRAINING_MORPHOLOGIES))
-    combos = [(t, m, c) for t in tasks for m in morphs for c in morphbench_controllers()]
+    combos = [(t, m, c) for t, m in pairs for c in morphbench_controllers()]
     cfg.ROBOSUITE.ENV_NAMES = [t for t, _, _ in combos]
     cfg.ROBOSUITE.TRAINING_MORPHOLOGIES = [m for _, m, _ in combos]
     cfg.ROBOSUITE.CONTROLLERS = [c for _, _, c in combos]

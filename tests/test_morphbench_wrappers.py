@@ -408,7 +408,7 @@ def test_training_setup_fills_context_scale_from_training_morphs():
         "MORPHBENCH.TASKS", ["MorphBenchReach"],
         "ROBOSUITE.TRAINING_MORPHOLOGIES", ["morph_001", "morph_013"],
     ) as cfg:
-        train_ppo.pair_morphbench_tasks()
+        train_ppo.pair_tasks_and_controllers()
         train_ppo.set_morphbench_context_scale()
         scale = np.array(cfg.MORPHBENCH.CONTEXT_SCALE)
     assert scale.shape == (4, 18)
@@ -428,7 +428,7 @@ def test_pairing_crosses_tasks_morphs_and_controllers():
         "MORPHBENCH.TASKS", ["MorphBenchReach", "MorphBenchWipe"],
         "ROBOSUITE.TRAINING_MORPHOLOGIES", ["morph_001", "morph_013"],
     ) as cfg:
-        train_ppo.pair_morphbench_tasks()
+        train_ppo.pair_tasks_and_controllers()
         triples = list(zip(cfg.ROBOSUITE.ENV_NAMES, cfg.ROBOSUITE.TRAINING_MORPHOLOGIES, cfg.ROBOSUITE.CONTROLLERS))
     assert len(triples) == 8
     assert set(triples) == {

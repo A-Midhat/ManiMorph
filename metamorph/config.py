@@ -119,8 +119,9 @@ _C.MORPHBENCH.TARGET_SAMPLING = "kinematic_sampling"
 _C.MORPHBENCH.HELDOUT_MORPHOLOGIES = []
 # MorphBench tasks paired with every TRAINING_MORPHOLOGIES entry; several make a multi-task run.
 _C.MORPHBENCH.TASKS = []
-# Controllers paired with every (task, morphology); several train one mixed-control policy.
-# Empty keeps ROBOSUITE.CONTROLLERS[0].
+# Controllers paired with every training (task, morphology), MorphBench or robosuite; several
+# train one mixed-control policy. Empty keeps ROBOSUITE.CONTROLLERS (its first entry under
+# MORPHBENCH.TASKS).
 _C.MORPHBENCH.CONTROLLERS = []
 # Episode start posture: "zero" (MorphBench's own reset) or "manipulable" (per-arm pose
 # found by home_pose_search; needed for OSC_POSITION, whose IK is singular at zero).
