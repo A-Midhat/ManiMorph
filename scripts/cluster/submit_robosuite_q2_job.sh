@@ -57,6 +57,8 @@ on_exit() {
     printf 'exit_code=%s\nfinished_utc=%s\n' "$rc" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$OUT_DIR/exit_status.txt"
 }
 trap on_exit EXIT
+# Without this a scancel'd job reaches on_exit with status 0 and is marked COMPLETED.
+trap 'exit 143' TERM
 touch "$OUT_DIR/RUNNING"
 
 {
