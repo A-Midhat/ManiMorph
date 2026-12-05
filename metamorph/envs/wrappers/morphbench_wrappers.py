@@ -166,7 +166,7 @@ def isaac_push_reward(lynx, action: np.ndarray, prev_action: np.ndarray, termina
 # - train_overrides: TrainConfig replacements. Push follows MorphBench's IsaacLab task
 #   (100-step episodes, no collision terms); the MuJoCo collision check counts the box
 #   resting on the table and would end every episode at step 1.
-def _scale_push_box(lynx_cfg) -> None:
+def _scale_push_box(lynx_cfg, morph: str) -> None:
     """Applies MORPHBENCH.BOX_* scales to the box in a MorphBench push config."""
     push = lynx_cfg.MorphConfig.push_dict
     size = cfg.MORPHBENCH.BOX_SCALE
@@ -176,13 +176,14 @@ def _scale_push_box(lynx_cfg) -> None:
     push.box_friction = float(push.box_friction) * cfg.MORPHBENCH.BOX_FRICTION_SCALE
 
 
-def _perturb_wipe_board(lynx_cfg) -> None:
-    """Applies MORPHBENCH.BOARD_* and NUM_MARKERS to the board in a MorphBench wipe config."""
+def _perturb_wipe_board(lynx_cfg, morph: str) -> None:
+    """Applies MORPHBENCH.WIPE_BOARDS_FILE, BOARD_* and NUM_MARKERS to the board in a MorphBench wipe config."""
     wipe = lynx_cfg.MorphConfig.wipe_dict
     wipe.board_friction = [float(wipe.board_friction[0]) * cfg.MORPHBENCH.BOARD_FRICTION_SCALE] + [
         float(x) for x in wipe.board_friction[1:]
     ]
-    center = [float(x) for x in wipe.board_center_xyz]
+    boards = cfg.MORPHBENCH.WIPE_BOARDS_FILE
+    center = [float(x) for x in (_per_arm_file(boards)[morph] if boards else wipe.board_center_xyz)]
     wipe.board_center_xyz = center[:2] + [center[2] + cfg.MORPHBENCH.BOARD_HEIGHT_OFFSET]
     if cfg.MORPHBENCH.NUM_MARKERS > 0:
         wipe.num_markers = cfg.MORPHBENCH.NUM_MARKERS
@@ -198,6 +199,7 @@ def _object_perturbation() -> tuple:
         m.BOARD_FRICTION_SCALE,
         m.BOARD_HEIGHT_OFFSET,
         m.NUM_MARKERS,
+        m.WIPE_BOARDS_FILE,
     )
 
 
@@ -263,7 +265,7 @@ _LYNX_ENV_CACHE = {}
 # being identical across workers, and is seeded per worker through env.seed(seed + rank).
 _LYNX_RNG = {"state": None}
 REPO_ROOT = Path(__file__).resolve().parents[3]
-_HOME_POSES = {}
+_PER_ARM_FILES = {}
 
 
 def is_morphbench_task(env_name: str) -> bool:
@@ -385,7 +387,7 @@ def build_lynx_config(task: str, morph: str):
     for key, value in TASKS[task]["train_overrides"].items():
         lynx_cfg.TrainConfig[key] = value
     if TASKS[task]["config_hook"] is not None:
-        TASKS[task]["config_hook"](lynx_cfg)
+        TASKS[task]["config_hook"](lynx_cfg, morph)
     if not TASKS[task]["reach_fixes"]:
         return lynx_cfg
     # Kinematic targets are sampled after construction (see _sample_reachable_targets).
@@ -565,7 +567,7 @@ def _set_joint_pose(robot, target_position_degrees) -> None:
 # Home-pose search: candidate postures per joint range, joint ranges tried in order (the
 # first with a feasible pose wins, favouring moderate postures), and the tip box (m,
 # relative to the arm base): in front of the base, centred on the push and wipe areas,
-# above the 0.2 m push box.
+# above the 0.2 m push box. A wipe board moved off MorphBench's centre moves the box with it.
 HOME_SEARCH_SAMPLES = 8000
 HOME_SEARCH_RANGES_DEG = (90.0, 120.0, 150.0, 180.0)
 HOME_TIP_X_M = (0.15, 0.35)
@@ -596,6 +598,8 @@ def _search_home_pose(lynx, joint_range_deg: float):
     rng = np.random.default_rng(0)
     jacp = np.zeros((3, model.nv))
     best, best_score = None, -1.0
+    board = getattr(lynx, "board_center_xyz", None)
+    shift = np.zeros(3) if board is None else board - lynx.DEFAULT_BOARD_CENTER_XYZ
     rl_cfg = lynx.cfg.RLConfig
     scale = lynx.cfg.TrainConfig.clip_action_scale
     limits = np.asarray(rl_cfg.JOINT_LIMITS[: len(qpos_ids)], dtype=np.float64) * scale
@@ -607,7 +611,7 @@ def _search_home_pose(lynx, joint_range_deg: float):
             continue
         data.qpos[qpos_ids] = np.radians(q)
         mujoco.mj_forward(model, data)
-        tip = data.site_xpos[site_id] - lynx.body_pos
+        tip = data.site_xpos[site_id] - lynx.body_pos - shift
         in_box = (
             HOME_TIP_X_M[0] <= tip[0] <= HOME_TIP_X_M[1]
             and abs(tip[1]) <= HOME_TIP_ABS_Y_M
@@ -628,18 +632,24 @@ def _search_home_pose(lynx, joint_range_deg: float):
     return best
 
 
+def _per_arm_file(name: str) -> dict:
+    """A repo-relative per-arm JSON file, checked against the MorphBench commit it was computed for."""
+    if name not in _PER_ARM_FILES:
+        path = REPO_ROOT / name
+        values = json.loads(path.read_text())
+        if morphbench_commit() != values["morphbench_commit"]:
+            raise ValueError(f"{path} was computed for MorphBench {values['morphbench_commit']}")
+        _PER_ARM_FILES[name] = values
+    return _PER_ARM_FILES[name]
+
+
 def home_pose_deg(task: str, morph: str):
     """Episode start posture (deg) under MORPHBENCH.HOME_POSE, or None for MorphBench's own reset."""
     if cfg.MORPHBENCH.HOME_POSE == "zero":
         return None
     if cfg.MORPHBENCH.HOME_POSE != "manipulable":
         raise ValueError(f"MORPHBENCH.HOME_POSE must be zero or manipulable, got {cfg.MORPHBENCH.HOME_POSE}")
-    if not _HOME_POSES:
-        path = REPO_ROOT / cfg.MORPHBENCH.HOME_POSES_FILE
-        _HOME_POSES.update(json.loads(path.read_text()))
-        if morphbench_commit() != _HOME_POSES["morphbench_commit"]:
-            raise ValueError(f"{path} was computed for MorphBench {_HOME_POSES['morphbench_commit']}")
-    return _HOME_POSES[task][morph]
+    return _per_arm_file(cfg.MORPHBENCH.HOME_POSES_FILE)[task][morph]
 
 
 def _robot_joint_ids(m: mujoco.MjModel) -> np.ndarray:

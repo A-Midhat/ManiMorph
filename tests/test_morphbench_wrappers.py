@@ -221,6 +221,58 @@ def test_wipe_board_perturbations_reach_the_sim():
     assert obs["proportion_wiped"][0] == 0.0
 
 
+WIPE_BOARDS = ("MORPHBENCH.WIPE_BOARDS_FILE", "configs/morphbench/wipe_boards.json")
+WIPE_BOARD_HOMES = ("MORPHBENCH.HOME_POSES_FILE", "configs/morphbench/home_poses_wipe_boards.json")
+
+
+def test_wipe_boards_file_places_each_arms_board_and_markers():
+    import json
+    from pathlib import Path
+
+    from metamorph.envs.wrappers.morphbench_wrappers import MorphBenchEnvWrapper
+
+    center = json.loads(Path(WIPE_BOARDS[1]).read_text())["morph_001"]
+    with overridden_cfg(*WIPE_BOARDS, "MORPHBENCH.BOARD_HEIGHT_OFFSET", 0.02):
+        env = MorphBenchEnvWrapper("MorphBenchWipe", ["morph_001"])
+        obs = env.reset()
+    lynx = env.lynx
+    np.testing.assert_allclose(lynx._board_center_world - lynx.body_pos, np.add(center, [0, 0, 0.02]))
+    marker_height = lynx.board_half_size[2] + lynx.MARKER_HALF_HEIGHT + lynx.MARKER_SURFACE_OFFSET
+    np.testing.assert_allclose(obs["target_pos"][2], center[2] + 0.02 + marker_height, atol=1e-5)
+
+
+def _scripted_wipe_fraction(morph: str, episodes: int) -> float:
+    """Mean fraction of markers wiped by driving the wiper just above the nearest unwiped marker."""
+    from metamorph.envs.wrappers.morphbench_wrappers import (
+        MorphBenchEnvWrapper,
+        seed_lynx_rng,
+    )
+
+    seed_lynx_rng(0)
+    env = MorphBenchEnvWrapper("MorphBenchWipe", [morph], ["OSC_POSITION"])
+    lynx = env.lynx
+    markers = np.array(lynx._marker_body_ids)
+    wiped = 0.0
+    for episode in range(episodes):
+        env.reset(seed=episode)
+        done = False
+        while not done:
+            wiper = lynx.data.geom_xpos[lynx._wiper_geom_id]
+            left = lynx.data.xpos[markers[~lynx._wiped_marker_mask]] + [0, 0, 0.02]
+            goal = left[np.argmin(np.linalg.norm(left - wiper, axis=1))]
+            _, _, done, _ = env.step(np.clip((goal - wiper) / 0.05, -1, 1))
+        wiped += lynx._wiped_marker_mask.mean() / episodes
+    return wiped
+
+
+@pytest.mark.parametrize("morph", ["morph_012", "morph_013"])
+def test_wipe_boards_make_an_out_of_reach_arm_wipe(morph, cartesian_cfg):
+    cartesian_cfg.MORPHBENCH.IK_MODE = "position"
+    assert _scripted_wipe_fraction(morph, episodes=2) == 0.0
+    with overridden_cfg(*WIPE_BOARDS, *WIPE_BOARD_HOMES):
+        assert _scripted_wipe_fraction(morph, episodes=2) >= 0.5
+
+
 @pytest.fixture
 def cartesian_cfg():
     with overridden_cfg("MORPHBENCH.HOME_POSE", "manipulable", "MODEL.TRANSFORMER.DECODER_OUT_DIM", 3) as cfg:

@@ -140,6 +140,9 @@ _C.MORPHBENCH.BOX_FRICTION_SCALE = 1.0
 _C.MORPHBENCH.BOARD_FRICTION_SCALE = 1.0
 _C.MORPHBENCH.BOARD_HEIGHT_OFFSET = 0.0
 _C.MORPHBENCH.NUM_MARKERS = 0
+# Per-arm wipe board centres (repo-relative JSON from tools/morphbench_wipe_boards.py) placing
+# each arm's marker region inside its reach; empty keeps MorphBench's fixed board
+_C.MORPHBENCH.WIPE_BOARDS_FILE = ""
 # Push reward: "mujoco" (MorphBench's MuJoCo env) or "isaac" (its IsaacLab Lynx-Push-Cube-v0 terms)
 _C.MORPHBENCH.PUSH_REWARD = "mujoco"
 # Reach table-collision term: "morphbench" (its soft cost, which grows with joint height up to

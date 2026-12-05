@@ -1,7 +1,7 @@
 """Compute the per-task, per-arm MorphBench home poses used with MORPHBENCH.HOME_POSE manipulable.
 
 Usage: python tools/morphbench_home_poses.py --cfg configs/morphbench/manimorph.yaml \
-    --out configs/morphbench/home_poses.json
+    --out configs/morphbench/home_poses.json [KEY VALUE ...]
 """
 
 import argparse
@@ -17,12 +17,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--cfg", required=True, help="Config listing training and held-out morphologies")
     parser.add_argument("--out", required=True, type=Path, help="JSON file to write")
     parser.add_argument("--tasks", nargs="*", default=sorted(mw.TASKS), help="MorphBench tasks to cover")
+    parser.add_argument("opts", nargs=argparse.REMAINDER, help="KEY VALUE config overrides")
     return parser.parse_args()
 
 
 def main() -> None:
     args = parse_args()
     cfg.merge_from_file(args.cfg)
+    cfg.merge_from_list(args.opts)
     morphs = sorted(set(cfg.ROBOSUITE.TRAINING_MORPHOLOGIES) | set(cfg.MORPHBENCH.HELDOUT_MORPHOLOGIES))
     poses = {"morphbench_commit": mw.morphbench_commit()}
     for task in args.tasks:
