@@ -18,6 +18,7 @@ from metamorph.algos.ppo.model import symlog, symexp
 import wandb
 
 from .buffer import Buffer
+from .cross_space import cross_space_loss
 from .envs import get_ob_rms
 from .envs import make_vec_envs
 from .envs import set_ob_rms
@@ -199,9 +200,12 @@ class PPO:
                     device=self.device,
                 )
 
+                equiv = None
+                if cfg.PPO.CROSS_SPACE.MODE:
+                    equiv = torch.as_tensor(np.stack([info["equiv_action"] for info in infos]))
                 self.buffer.insert(obs, act, logp, val, reward, masks, timeouts,
                                 #    dropout_mask_v, dropout_mask_mu, unimal_ids)
-                                dropout_mask_v, dropout_mask_mu, unimal_ids_cpu)
+                                dropout_mask_v, dropout_mask_mu, unimal_ids_cpu, equiv=equiv)
                 obs = next_obs
 
             if cfg.MODEL.TRANSFORMER.PER_NODE_EMBED or cfg.MODEL.TRANSFORMER.USE_HN_TASK:
@@ -301,7 +305,7 @@ class PPO:
             for j, batch in enumerate(batch_sampler):
                 # Convert training pair ID from batch to unique task ID
                 task_ids_for_model = task_id_map[batch['unimal_ids']]
-                val, _, logp, ent, _, _ = self.actor_critic(
+                val, pi, logp, ent, _, _ = self.actor_critic(
                     batch["obs"],
                     batch["act"],
                     dropout_mask_v=batch['dropout_mask_v'],
@@ -350,6 +354,13 @@ class PPO:
 
                 self.optimizer.zero_grad()
                 loss = val_loss * cfg.PPO.VALUE_COEF + pi_loss - ent_loss
+                cross_stats = {}
+                if cfg.PPO.CROSS_SPACE.MODE:
+                    cross_loss, cross_stats = cross_space_loss(
+                        pi, batch["equiv"], batch["adv"], cfg.PPO.CROSS_SPACE.MODE, cfg.PPO.CROSS_SPACE.BETA
+                    )
+                    loss = loss + cfg.PPO.CROSS_SPACE.COEF * cross_loss
+                    cross_stats["cross_loss"] = cross_loss.item()
                 loss.backward()
 
                 norm = nn.utils.clip_grad_norm_(self.actor_critic.parameters(), cfg.PPO.MAX_GRAD_NORM)
@@ -365,7 +376,8 @@ class PPO:
                     "surr1": surr1.mean().item(),
                     "surr2": surr2.mean().item(),
                     "ratio": ratio.mean().item(),
-                    "grad_norm": norm.item()
+                    "grad_norm": norm.item(),
+                    **cross_stats,
                 }, self.env_steps_done(cur_iter))
                 self.optimizer.step()
 

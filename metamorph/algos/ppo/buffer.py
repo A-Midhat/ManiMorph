@@ -34,6 +34,8 @@ class Buffer(object):
         self.dropout_mask_mu = torch.ones(T, P, cfg.MODEL.MAX_LIMBS, cfg.MODEL.LIMB_EMBED_SIZE)
         self.unimal_ids = torch.zeros(T, P).long()
         self.original_indices = torch.zeros(T, P).long() # NEW: Store original flattened indices
+        # Equivalent action in the non-executed control space (NaN where none), see PPO.CROSS_SPACE.
+        self.equiv = torch.full((T, P, *act_shape), float("nan")) if cfg.PPO.CROSS_SPACE.MODE else None
 
         self.step = 0
 
@@ -54,8 +56,10 @@ class Buffer(object):
         self.dropout_mask_mu = self.dropout_mask_mu.to(device)
         self.unimal_ids = self.unimal_ids.to(device)
         self.original_indices = self.original_indices.to(device) # NEW
+        if self.equiv is not None:
+            self.equiv = self.equiv.to(device)
 
-    def insert(self, obs, act, logp, val, rew, masks, timeouts, dropout_mask_v, dropout_mask_mu, unimal_ids):
+    def insert(self, obs, act, logp, val, rew, masks, timeouts, dropout_mask_v, dropout_mask_mu, unimal_ids, equiv=None):
         if isinstance(obs, dict):
             for obs_type, obs_val in obs.items():
                 self.obs[obs_type][self.step] = obs_val
@@ -71,6 +75,8 @@ class Buffer(object):
         self.dropout_mask_mu[self.step] = dropout_mask_mu if isinstance(dropout_mask_mu, torch.Tensor) else self.dropout_mask_mu[self.step].fill_(0) 
          
         self.unimal_ids[self.step] = torch.as_tensor(unimal_ids, dtype=torch.long, device='cpu').squeeze()
+        if self.equiv is not None:
+            self.equiv[self.step] = equiv
 
 
         self.step = (self.step + 1) % cfg.PPO.TIMESTEPS
@@ -135,5 +141,7 @@ class Buffer(object):
             batch["dropout_mask_mu"] = self.dropout_mask_mu.view(-1,cfg.MODEL.MAX_LIMBS, cfg.MODEL.LIMB_EMBED_SIZE)[idxs]
             
             batch["unimal_ids"] = self.unimal_ids.view(-1)[idxs]
+            if self.equiv is not None:
+                batch["equiv"] = self.equiv.view(-1, self.equiv.size(-1))[idxs]
             batch["original_indices"] = idxs # NEW: Pass the original flat indices for this batch
             yield batch

@@ -389,6 +389,15 @@ _C.PPO.PER_TASK_RETURN_NORM = False
 # over the whole batch, so one task's advantage scale cannot swamp another's policy gradient
 _C.PPO.PER_TASK_ADV_NORM = False
 
+# Trains the control space a MorphBench step did not execute on the kinematically equivalent
+# action: "" off, "log" only logs the fit, "awr" advantage-weighted log-likelihood,
+# "consistency" squared error of the policy mean. Needs MODEL.TRANSFORMER.DECODER_OUT_DIM >= 3.
+_C.PPO.CROSS_SPACE = CN()
+_C.PPO.CROSS_SPACE.MODE = ""
+_C.PPO.CROSS_SPACE.COEF = 0.1
+# AWR temperature on the standardised advantage
+_C.PPO.CROSS_SPACE.BETA = 1.0
+
 # GAE lambda parameter
 _C.PPO.GAE_LAMBDA = 0.95
 

@@ -555,6 +555,42 @@ class PositionIK:
         return step
 
 
+class EquivalentAction:
+    """Expresses an executed joint step in the other control space, on the padded policy-output layout."""
+
+    def __init__(self, lynx, num_joints: int, command_scale: np.ndarray):
+        width = cfg.MODEL.TRANSFORMER.DECODER_OUT_DIM
+        if width < OSC_HAND_DIMS[CARTESIAN_CONTROLLER]:
+            raise ValueError("PPO.CROSS_SPACE needs MODEL.TRANSFORMER.DECODER_OUT_DIM >= 3")
+        self.size = cfg.MODEL.MAX_LIMBS * width
+        # Node 0 is the base, nodes 1..n the joints (slot 0 each), node n+1 the hand (slots 0-2).
+        self.joint_slots = (1 + np.arange(num_joints)) * width
+        self.cartesian_slots = (num_joints + 1) * width + np.arange(OSC_HAND_DIMS[CARTESIAN_CONTROLLER])
+        self.model, _, self.site_id = lynx.robot.get_info()
+        self.dof_ids = lynx.robot._controlled_joint_qvel_ids
+        self.data = mujoco.MjData(self.model)
+        self._jacp = np.zeros((3, self.model.nv))
+        self.command_scale = command_scale
+
+    def jacobian(self, qpos: np.ndarray) -> np.ndarray:
+        """Tip position Jacobian (3, n) at ``qpos``, computed on scratch data so the sim is untouched."""
+        self.data.qpos[:] = qpos
+        mujoco.mj_kinematics(self.model, self.data)
+        mujoco.mj_comPos(self.model, self.data)
+        mujoco.mj_jacSite(self.model, self.data, self._jacp, None, self.site_id)
+        return self._jacp[:, self.dof_ids]
+
+    def __call__(self, qpos: np.ndarray, command: np.ndarray, executed_cartesian: bool) -> np.ndarray:
+        """Padded action with the other space's slots filled and NaN elsewhere; ``command`` is the joint step (rad)."""
+        out = np.full(self.size, np.nan, dtype=np.float32)
+        if executed_cartesian:
+            out[self.joint_slots] = command / self.command_scale
+        else:
+            tip_step = self.jacobian(qpos) @ command / PositionIK.SCALE
+            out[self.cartesian_slots] = np.clip(tip_step, -1.0, 1.0)
+        return out
+
+
 def _set_joint_pose(robot, target_position_degrees) -> None:
     """Places the arm at the target with zero velocity and matching actuator targets."""
     target = np.radians(np.asarray(target_position_degrees, dtype=np.float64))
@@ -722,6 +758,9 @@ class MorphBenchEnvWrapper(RobosuiteEnvWrapper):
             else:
                 raise ValueError(f"MORPHBENCH.IK_MODE must be tilt_hold or position, got {cfg.MORPHBENCH.IK_MODE}")
         action_dim = OSC_HAND_DIMS[controller] if self._ik is not None else len(joint_names)
+        self._equivalent = (
+            EquivalentAction(self.lynx, len(joint_names), self._command_scale) if cfg.PPO.CROSS_SPACE.MODE else None
+        )
 
         self.env = SimpleNamespace(robots=[_LynxRobotShim(self.morph, joint_names, action_dim)])
         self.sim = SimpleNamespace(model=MjModel(m))
@@ -818,6 +857,8 @@ class MorphBenchEnvWrapper(RobosuiteEnvWrapper):
             command = self._ik.joint_delta(action)
             # Shrink the whole step into the per-step joint range, keeping its direction.
             command = (command / max(1.0, np.max(np.abs(command) / self._command_scale))).astype(np.float32)
+        if self._equivalent is not None:
+            equivalent = self._equivalent(self.lynx.data.qpos, command, self._ik is not None)
         lynx_obs, reward, terminated, truncated, lynx_info = self.lynx.step(command)
         self._elapsed_steps += 1
         if self.env_name == "MorphBenchPush" and cfg.MORPHBENCH.PUSH_REWARD == "isaac":
@@ -846,6 +887,8 @@ class MorphBenchEnvWrapper(RobosuiteEnvWrapper):
             "success": success,
             "distance_to_target": distance,
         }
+        if self._equivalent is not None:
+            info["equiv_action"] = equivalent
         if done:
             info.setdefault("episode", {})
             info["episode"]["success"] = success
